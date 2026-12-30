@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.14.1 (2026-12-29)
 
-Fixes for five faults found in a review before the pilot: pages that failed on sites with more than eight
+A fix release, for five faults found in a review before the pilot: pages that failed on sites with more than eight
 filesystems, charges and cleanup plans that took a folder a scan could not read as empty, past months' charges that
 were called final and could still change, a sign-in lockout that attempts made together got past, and searches in the
-background that named the wrong filesystem.
+background that named the wrong filesystem. A site where people sign in with passwords Pinax keeps, emergency
+accounts included, should upgrade soon, for the lockout.
 
 Upgrading from 0.14.0: back the catalog up ([Backups](docs/DEPLOYMENT.md#backups)), install the new version, and
 restart Pinax ([Upgrading](docs/DEPLOYMENT.md#upgrading)).
