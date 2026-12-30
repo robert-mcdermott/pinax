@@ -110,7 +110,15 @@
 <div class="table-wrap"><table><thead><tr><th>Argument or option</th><th></th></tr></thead><tbody><tr><td><code>SLUG</code></td><td>A short ID used in addresses and metrics, such as <code>fast</code></td></tr><tr><td><code>ROOT</code></td><td>The absolute path of the scan root, as the scanning host sees it, such as <code>/fh/fast</code></td></tr><tr><td><code>--name NAME</code></td><td>The name people know it by (default: the slug)</td></tr><tr><td><code>--display-root PATH</code></td><td>The root as people know it, if the scanning host mounts it elsewhere (scans of <code>/mnt/fast</code> shown as <code>/fh/fast</code>)</td></tr><tr><td><code>--description TEXT</code></td><td>A line about it, shown to administrators</td></tr></tbody></table></div>
 <div class="code"><pre><code class="language-bash">pinax filesystem add fast /fh/fast --name Fast</code></pre></div>
 <h3 id="pinax-filesystem-list">pinax filesystem list</h3>
-<p>Lists the filesystems and each one's latest snapshot.</p>
+<p>Lists the filesystems, each one's latest snapshot, and the day it was retired, if it was.</p>
+<h3 id="pinax-filesystem-retire">pinax filesystem retire</h3>
+<p>Takes a filesystem out of use, when its storage is switched off. Labs are charged for it until that day, and not from it on; past months keep their charges. It leaves the home pages, reports, cleanup plans, metrics, and alerts, and its scans are no longer loaded. Nothing is deleted: its old scans open for whoever could open them before (<a href="scanning.html#retiring-a-filesystem">Retiring a filesystem</a>).</p>
+<div class="table-wrap"><table><thead><tr><th>Argument or option</th><th></th></tr></thead><tbody><tr><td><code>SLUG</code></td><td>The filesystem's short ID</td></tr><tr><td><code>--on YYYY-MM-DD</code></td><td>The first day it is not charged (default: today, in UTC); not a day to come, nor one in a closed month it had storage in</td></tr></tbody></table></div>
+<div class="code"><pre><code class="language-bash">pinax filesystem retire fast --on 2027-01-15</code></pre></div>
+<h3 id="pinax-filesystem-restore">pinax filesystem restore</h3>
+<p>Brings a retired filesystem back into use. The days it was out of use are not charged.</p>
+<div class="table-wrap"><table><thead><tr><th>Argument or option</th><th></th></tr></thead><tbody><tr><td><code>SLUG</code></td><td>The filesystem's short ID</td></tr><tr><td><code>--from YYYY-MM-DD</code></td><td>The day it is charged again from (default: today, in UTC). The day it was retired undoes that, as if it had been in use throughout</td></tr></tbody></table></div>
+<div class="code"><pre><code class="language-bash">pinax filesystem restore fast</code></pre></div>
 <h2 id="pinax-scan">pinax scan</h2>
 <p>Scans a registered filesystem with fs-inventory into <code>PINAX_SCAN_ROOT/&lt;filesystem&gt;/&lt;UTC time&gt;/</code>, verifies the scan, records what the storage reports about its capacity, and ingests it. Owner names are resolved (<code>--resolve-ids</code>), with <code>PINAX_SCAN_THREADS</code> threads and any <code>PINAX_SCAN_EXTRA_ARGS</code>.</p>
 <div class="table-wrap"><table><thead><tr><th>Argument or option</th><th></th></tr></thead><tbody><tr><td><code>FILESYSTEM</code></td><td>The filesystem's slug</td></tr><tr><td><code>--no-ingest</code></td><td>Only scan; ingest later with <code>pinax ingest</code> (or let automatic ingest find it)</td></tr><tr><td><code>-- OPTIONS</code></td><td>Further fs-inventory scan options for this scan, after <code>--</code></td></tr></tbody></table></div>
@@ -215,7 +223,7 @@
           </ul>
         </div>
       </div>
-      <div class="footer-bottom">Pinax 0.14.1 · Apache License 2.0 · The screenshots are of the demo, whose labs, people, and data are fictional.</div>
+      <div class="footer-bottom">Pinax 0.15.0 · Apache License 2.0 · The screenshots are of the demo, whose labs, people, and data are fictional.</div>
     </div>
   </footer>
 </body>

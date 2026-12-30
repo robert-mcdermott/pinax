@@ -98,7 +98,7 @@
 <h2 id="scans">Scans</h2>
 <p>Every snapshot: its filesystem, when its scan started, its status, entries and files, size, scan errors, how long the scan and its index took, the index's size, and the fs-inventory version and the scan's status. <strong>Automatic ingest</strong> at the top says whether the watcher (<code>pinax ingest --watch</code>) is running, when it last looked, and what it did.</p>
 <figure><div class="shot"><img class="shot-light" src="../assets/img/scans-light.webp" width="2000" height="1250" loading="lazy" alt="Scans" /><img class="shot-dark" src="../assets/img/scans-dark.webp" width="2000" height="1250" loading="lazy" alt="Scans" /></div><figcaption>Scans: six snapshots of each filesystem a month apart, each with its full index.</figcaption></figure>
-<ul><li><strong>Ready</strong>: indexed and kept in full; click its date to open every report on that scan.</li><li><strong>Pruned</strong>: its index was deleted to keep <code>PINAX_KEEP_SNAPSHOTS</code>; its folder history is kept, in <em>History</em>.</li><li><strong>Skipped</strong>: automatic ingest found it but did not load it (an incomplete or unverified scan), with why.</li><li><strong>Failed</strong>: the index could not be built, with the error. Fix the cause and <code>pinax ingest</code> the scan again.</li></ul>
+<ul><li><strong>Ready</strong>: indexed and kept in full; click its date to open every report on that scan.</li><li><strong>Pruned</strong>: its index was deleted to keep <code>PINAX_KEEP_SNAPSHOTS</code>; its folder history is kept, in <em>History</em>.</li><li><strong>Skipped</strong>: automatic ingest found it but did not load it (an incomplete or unverified scan, or one of a retired filesystem), with why.</li><li><strong>Failed</strong>: the index could not be built, with the error. Fix the cause and <code>pinax ingest</code> the scan again.</li></ul>
 <p>Scans are added by <code>pinax scan</code> and automatic ingest (<a href="scanning.html#scans">Scans</a>); <code>pinax rebuild</code> builds an index again, and <code>pinax check</code> checks one against fs-inventory (<a href="cli.html">CLI.md</a>).</p>
 <h2 id="storage-health">Storage health</h2>
 <p>What is wrong with the storage, as its latest scans show: <strong>scan errors</strong> (folders the scanner could not open, so their totals are lower bounds), <strong>folders not read completely</strong>, <strong>large folders</strong> (single directories with very many entries, slow for every tool), <strong>small-file hotspots</strong> (folders of many tiny files, which use space and inodes out of proportion), <strong>problem file names</strong> (names with a newline, a leading dash, characters Windows does not allow, or not in Unicode's NFC form, which break scripts and copies to other systems), and <strong>accounts that no longer exist</strong> (files owned by a uid with no account).</p>
@@ -151,7 +151,7 @@
           </ul>
         </div>
       </div>
-      <div class="footer-bottom">Pinax 0.14.1 · Apache License 2.0 · The screenshots are of the demo, whose labs, people, and data are fictional.</div>
+      <div class="footer-bottom">Pinax 0.15.0 · Apache License 2.0 · The screenshots are of the demo, whose labs, people, and data are fictional.</div>
     </div>
   </footer>
 </body>

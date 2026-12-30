@@ -98,8 +98,8 @@
 <p>A <strong>cleanup plan</strong> lists the folders a lab means to delete, move to cheaper storage, or compress, with what each would free and how much the lab's monthly charge would fall. Pinax does none of it: the lab does the work, and later scans show what was done. A PI or delegate adds a folder from its panel on the age map (<em>Add to cleanup plan</em>, in the <em>Cleanup plan</em> box), with what to do and a note; <em>Change</em> edits it, and the cross takes it out.</p>
 <figure><div class="shot"><img class="shot-light" src="../assets/img/cleanup-plan-light.webp" width="2000" height="1250" loading="lazy" alt="A lab's cleanup plan" /><img class="shot-dark" src="../assets/img/cleanup-plan-dark.webp" width="2000" height="1250" loading="lazy" alt="A lab's cleanup plan" /></div><figcaption>The Dasgupta Lab's plan: one folder done, one renamed rather than removed, one still to do.</figcaption></figure>
 <p>After each scan, each folder is:</p>
-<ul><li><strong>Done</strong>, once it is gone (or, for a move or compression, smaller), with what it freed and saves a month.</li><li><strong>Partly done</strong>, when some of it is gone.</li><li><strong>Moved?</strong>, when it is no longer at its path but a folder with the same inode is somewhere else: it was renamed or moved, so nothing was freed. <em>It moved there</em> makes the plan follow it; <em>It is not the same folder</em> says it was not.</li><li><strong>To do</strong>, with what it would save.</li></ul>
-<p>Compression is estimated from each file type's usual ratio. <strong>Suggestions</strong> lists folders worth adding: workflow working folders (Nextflow <code>work/</code>, Snakemake <code>.snakemake/</code>, conda package caches), large cold folders, and uncompressed sequencing data. A folder on legal hold, or kept until a date that has not come, cannot go in a plan.</p>
+<ul><li><strong>Done</strong>, once it is gone (or, for a move or compression, smaller), with what it freed and saves a month.</li><li><strong>Partly done</strong>, when some of it is gone.</li><li><strong>Moved?</strong>, when it is no longer at its path but a folder with the same inode is somewhere else: it was renamed or moved, so nothing was freed. <em>It moved there</em> makes the plan follow it; <em>It is not the same folder</em> says it was not.</li><li><strong>To do</strong>, with what it would save.</li><li><strong>Filesystem retired</strong>, when the storage it was on was switched off before it was done: nothing is left to do.</li></ul>
+<p>Compression is estimated from each file type's usual ratio. <strong>Suggestions</strong> lists folders worth adding: workflow working folders (Nextflow <code>work/</code>, Snakemake <code>.snakemake/</code>, conda package caches), large cold folders, and uncompressed sequencing data, each freeing a gigabyte or more. A folder on legal hold, or kept until a date that has not come, cannot go in a plan.</p>
 <figure><div class="shot"><img class="shot-light" src="../assets/img/plan-suggestions-light.webp" width="2000" height="1250" loading="lazy" alt="Suggestions for a lab's plan" /><img class="shot-dark" src="../assets/img/plan-suggestions-dark.webp" width="2000" height="1250" loading="lazy" alt="Suggestions for a lab's plan" /></div><figcaption>Suggestions: folders worth adding, and why.</figcaption></figure>
 
       <nav class="doc-pager" aria-label="Pages">
@@ -149,7 +149,7 @@
           </ul>
         </div>
       </div>
-      <div class="footer-bottom">Pinax 0.14.1 · Apache License 2.0 · The screenshots are of the demo, whose labs, people, and data are fictional.</div>
+      <div class="footer-bottom">Pinax 0.15.0 · Apache License 2.0 · The screenshots are of the demo, whose labs, people, and data are fictional.</div>
     </div>
   </footer>
 </body>

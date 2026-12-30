@@ -105,6 +105,7 @@
 <figure><div class="shot"><img class="shot-light" src="../assets/img/chargeback-light.webp" width="2000" height="1250" loading="lazy" alt="Chargeback" /><img class="shot-dark" src="../assets/img/chargeback-dark.webp" width="2000" height="1250" loading="lazy" alt="Chargeback" /></div><figcaption>Chargeback for last month: every lab's charge, the totals by filesystem, and the unbilled storage.</figcaption></figure>
 <p>This month's figures are estimates until the month ends. When it is over and its scans are all ingested, a storage administrator closes it with <strong>Close month</strong>: its charges are then final, for labs and for finance, and stay as they were whatever changes later. Send statements for months that are closed; the statement's <code>status</code> says so. <strong>Reopen month</strong> takes a close back, to correct a mistake. Both are in the <a href="tags-admin.html#the-audit-log">audit log</a>.</p>
 <p>If scans could not read some of the labs' folders, the page says how much is charged at the size last known. Give the scanning account access to them (<a href="scans.html#storage-health">Storage health</a> lists them) before closing the month.</p>
+<p>A filesystem retired during the month is marked with the day, and charged until then (<a href="scanning.html#retiring-a-filesystem">Retiring a filesystem</a>).</p>
 
       <nav class="doc-pager" aria-label="Pages">
         <a class="prev" href="capacity.html"><span>Previous</span>Capacity</a>
@@ -153,7 +154,7 @@
           </ul>
         </div>
       </div>
-      <div class="footer-bottom">Pinax 0.14.1 · Apache License 2.0 · The screenshots are of the demo, whose labs, people, and data are fictional.</div>
+      <div class="footer-bottom">Pinax 0.15.0 · Apache License 2.0 · The screenshots are of the demo, whose labs, people, and data are fictional.</div>
     </div>
   </footer>
 </body>
