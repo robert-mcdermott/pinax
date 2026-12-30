@@ -2,7 +2,7 @@
 // The change map: the age map's treemap, colored by how much each folder grew or shrank since an earlier scan
 // (the previous one by default). Folders in only one of the two scans are drawn as new or removed; sized by the
 // larger of the two sizes, a removed folder keeps the room it had. Click a folder to go down, as in the age map.
-import { $, $$, ageText, api, bytes, date, displayPath, emptyState, html, icon, mount, num, parseQuery, pct, placeHash, placeQuery, raw } from "/js/core.js";
+import { $, $$, ageText, api, bytes, date, displayPath, emptyState, html, icon, mount, num, parseQuery, pct, placeHash, placeQuery, raw, scanDates } from "/js/core.js";
 import { scopeHeader } from "/js/shell.js";
 import { renderTreemap } from "/js/treemap.js";
 
@@ -52,9 +52,11 @@ export function sinceSelect(data, since) {
   const latest = data.compared.find((c) => c.previous) || data.compared[0];
   // One filesystem compared with its previous scan: that day is the first option already, so it is not listed again.
   const previous = data.compared.length === 1 && latest?.previous ? latest.started_at.slice(0, 10) : null;
+  const days = data.choices.filter((d) => d !== previous);
+  const dates = scanDates(days.map((d) => data.choices_taken[d]));
   return html`<label class="ctl"><span>Compare with</span><select class="select sm" id="ctl-since">
     <option value="" ${since ? "" : raw("selected")}>The previous scan${previous ? ` (${date(latest.started_at)})` : ""}</option>
-    ${data.choices.filter((d) => d !== previous).map((d) => html`<option value="${d}" ${since === d ? raw("selected") : ""}>The scan of ${date(`${d}T12:00:00Z`)}</option>`)}
+    ${days.map((d, i) => html`<option value="${d}" ${since === d ? raw("selected") : ""}>The scan of ${dates[i]}</option>`)}
   </select></label>`;
 }
 

@@ -64,7 +64,36 @@ pinax filesystem add fast /fh/fast --name Fast
 
 ### pinax filesystem list
 
-Lists the filesystems and each one's latest snapshot.
+Lists the filesystems, each one's latest snapshot, and the day it was retired, if it was.
+
+### pinax filesystem retire
+
+Takes a filesystem out of use, when its storage is switched off. Labs are charged for it until that day, and not from
+it on; past months keep their charges. It leaves the home pages, reports, cleanup plans, metrics, and alerts, and its
+scans are no longer loaded. Nothing is deleted: its old scans open for whoever could open them before
+([Retiring a filesystem](DEPLOYMENT.md#retiring-a-filesystem)).
+
+| Argument or option | |
+| --- | --- |
+| `SLUG` | The filesystem's short ID |
+| `--on YYYY-MM-DD` | The first day it is not charged (default: today, in UTC); not a day to come, nor one in a closed month it had storage in |
+
+```bash
+pinax filesystem retire fast --on 2027-01-15
+```
+
+### pinax filesystem restore
+
+Brings a retired filesystem back into use. The days it was out of use are not charged.
+
+| Argument or option | |
+| --- | --- |
+| `SLUG` | The filesystem's short ID |
+| `--from YYYY-MM-DD` | The day it is charged again from (default: today, in UTC). The day it was retired undoes that, as if it had been in use throughout |
+
+```bash
+pinax filesystem restore fast
+```
 
 ## pinax scan
 

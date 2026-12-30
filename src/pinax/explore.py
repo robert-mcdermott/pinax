@@ -9,7 +9,7 @@ which may span several filesystems. Reports over home merge the results of each 
 import heapq
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -73,7 +73,7 @@ Scan = int | date | None
 def _snapshot_for(session: Session, fs: Filesystem, scan: Scan) -> Snapshot | None:
     if isinstance(scan, date):
         snap = session.scalar(select(Snapshot).where(Snapshot.filesystem_id == fs.id, Snapshot.status.in_(SCANNED),
-                                                     Snapshot.started_at < datetime.combine(scan, time.min) + timedelta(days=1))
+                                                     Snapshot.started_at <= datetime.combine(scan, time.max))
                               .order_by(Snapshot.started_at.desc()).limit(1))
         if snap is not None and snap.status == SnapshotStatus.PRUNED:
             raise HTTPException(410, f"The scan of {fs.name} on {snap.started_at:%Y-%m-%d} is no longer kept in full: "
@@ -372,6 +372,12 @@ def _earlier(session: Session, snap: Snapshot) -> list[Snapshot]:
     return [r for r in rows if r.index_dir and (Path(r.index_dir) / "index.duckdb").exists()]
 
 
+def _earlier_days(session: Session, places: list[Place]) -> dict[str, str]:
+    """The days with a scan any of `places` can be compared with, newest first, each with when its last one was."""
+    taken = sorted({s.started_at for p in places for s in _earlier(session, p.snap)})
+    return dict(reversed({t.date().isoformat(): iso(t) for t in taken}.items()))
+
+
 def _comparison(session: Session, place: Place, since: date | None) -> tuple[Snapshot, str | None] | None:
     """The scan a place is compared with, and how: None when its index's own `changes` hold the comparison (the
     previous scan), else the alias of the attached index. By default the previous scan; with `since`, the newest
@@ -441,7 +447,7 @@ def change_tree(session: Session, ident: Identity, fs_slug: str | None, path: st
     places = resolve(session, ident, fs_slug, path, scan, lab_slug)
     owners = folder_owners(session) if ident.sees_all else None
     compared, tiles, total = {}, [], {}
-    choices = sorted({s.started_at.date() for p in places for s in _earlier(session, p.snap)}, reverse=True)
+    choices = _earlier_days(session, places)
     for p in places:
         if p.fs.id not in compared:
             compared[p.fs.id] = _comparison(session, p, since)
@@ -495,7 +501,7 @@ def change_tree(session: Session, ident: Identity, fs_slug: str | None, path: st
             "as_of": iso(max((p.snap.started_at for p in places), default=None)),
             "compared": [{"fs": session.get(Filesystem, fs_id).slug, "snapshot_id": c[0].id, "started_at": iso(c[0].started_at),
                           "previous": c[1] is None} for fs_id, c in compared.items() if c],
-            "choices": [d.isoformat() for d in choices]}
+            "choices": list(choices), "choices_taken": choices}
 
 
 # ---------- What changed ----------
@@ -513,7 +519,7 @@ def what_changed(session: Session, ident: Identity, fs_slug: str | None, path: s
     """What changed in a place between this scan and an earlier one (as for the change map): the folders that
     grew and shrank most, the new and removed folders, and the largest new and removed files."""
     places = resolve(session, ident, fs_slug, path, scan, lab_slug)
-    choices = sorted({s.started_at.date() for p in places for s in _earlier(session, p.snap)}, reverse=True)
+    choices = _earlier_days(session, places)
     compared: dict[int, tuple[Snapshot, str | None] | None] = {}
     lists: dict[str, list] = {k: [] for k in CHANGE_LISTS}
     files = {k: {"files": 0, "bytes": 0} for k in ("new_files", "removed_files")}
@@ -565,7 +571,7 @@ def what_changed(session: Session, ident: Identity, fs_slug: str | None, path: s
             "since": since.isoformat() if since else None, "as_of": iso(max((p.snap.started_at for p in places), default=None)),
             "compared": [{"fs": session.get(Filesystem, fs_id).slug, "snapshot_id": c[0].id, "started_at": iso(c[0].started_at),
                           "previous": c[1] is None} for fs_id, c in compared.items() if c],
-            "choices": [d.isoformat() for d in choices]}
+            "choices": list(choices), "choices_taken": choices}
 
 
 # ---------- Reports ----------
@@ -830,11 +836,13 @@ def scan_days(session: Session, ident: Identity, fs_slug: str | None, lab_slug: 
     else:
         fs_ids = {f for f, _ in ident.folders}
     days: dict[date, bool] = {}
+    taken: dict[date, datetime] = {}  # the last scan of each day, which a page can show on its reader's own calendar
     for snap in session.scalars(select(Snapshot).where(Snapshot.filesystem_id.in_(fs_ids), Snapshot.status.in_(SCANNED))):
         d = snap.started_at.date()
         days[d] = days.get(d, False) or snap.status == SnapshotStatus.READY
+        taken[d] = max(taken.get(d, snap.started_at), snap.started_at)
     order = sorted(days, reverse=True)
-    return {"days": [{"day": d.isoformat(), "ready": days[d], "latest": i == 0} for i, d in enumerate(order)]}
+    return {"days": [{"day": d.isoformat(), "taken_at": iso(taken[d]), "ready": days[d], "latest": i == 0} for i, d in enumerate(order)]}
 
 
 # ---------- History ----------

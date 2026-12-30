@@ -55,7 +55,7 @@ export async function viewAudit(el, query) {
         <label class="ctl"><span>Lab or department</span><select class="select sm" name="lab">${opt("", "Any", filters.lab)}
           ${log.labs.map((l) => opt(l.slug, l.name, filters.lab))}</select></label>
         <label class="ctl"><span>Filesystem</span><select class="select sm" name="fs">${opt("", "Any", filters.fs)}
-          ${(state.config.filesystems || []).map((f) => opt(f.slug, f.name, filters.fs))}</select></label>
+          ${[...(state.config.filesystems || []), ...(state.config.retired_filesystems || [])].map((f) => opt(f.slug, f.active ? f.name : `${f.name} (retired)`, filters.fs))}</select></label>
         <label class="ctl grow"><span>Folder, and the folders in it</span><input class="input sm" name="folder" value="${folder}" placeholder="e.g. dasgupta_r/sequencing" autocomplete="off" spellcheck="false"></label>
         <label class="ctl"><span>From</span><input class="input sm" type="date" name="since" value="${filters.since || ""}"></label>
         <label class="ctl"><span>To</span><input class="input sm" type="date" name="until" value="${filters.until || ""}"></label>

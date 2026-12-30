@@ -1,5 +1,54 @@
 # Changelog
 
+## Unreleased
+
+Filesystems can be retired, and smaller faults from the review before the pilot are fixed, each reproduced first: a
+file with an impossible date that kept a whole scan from loading, search results that outlived access to the folders
+searched and their own last day, and downloads that a spreadsheet could run or that came in half.
+
+Upgrading from 0.14.1: back the catalog up ([Backups](docs/DEPLOYMENT.md#backups)), install the new version, and
+restart Pinax ([Upgrading](docs/DEPLOYMENT.md#upgrading)). There is no new setting, and nothing to rebuild.
+- **The catalog has one migration**, `0009` (when a filesystem was out of use), which Pinax applies when it starts;
+  with `PINAX_DB_AUTO_UPGRADE=false` it refuses to start until `pinax db upgrade` has applied it.
+- **A scan that has said *Building* on *Scans* since its ingest failed**, with "year ... is out of range" in the log,
+  loads now: `pinax ingest SCAN_DIR`.
+- **Scripts that read CSV downloads**: text a spreadsheet would run as a formula has an apostrophe in front, such as
+  `'=1+1` for the extension of a file named `run.=1+1`. Paths, sizes, and other numbers are never changed, and the
+  API's JSON has every value as it is.
+- **A proxy that sets its own `Content-Security-Policy`** may leave it to Pinax, which sends one now.
+
+### Added
+
+- **Retiring a filesystem** whose storage is switched off: `pinax filesystem retire SLUG [--on DAY]`. Labs are charged
+  for it until that day, and past months keep their charges; until now nothing in Pinax could do this, and switching
+  one off in the catalog took it out of past bills. It leaves the home pages, reports, plans, metrics, and alerts, its
+  old scans still open for whoever could open them, and scans of it are no longer loaded.
+  `pinax filesystem restore SLUG [--from DAY]` brings it back, without charging for the days between.
+
+### Fixed
+
+- **One file dated outside the years 1 to 9999**, as some filesystems allow, kept its whole scan from loading. It is
+  now shown at the nearest date there is, and the rest of the scan loads. Asking for the scan of 9999-12-31 no longer
+  fails either.
+- **A scan whose ingest failed after its index was built** said *Building* on *Scans* from then on. It now says
+  *Failed*, and why.
+- **Results of a search in the background** stayed open to whoever asked after they lost access to the lab or their
+  administrator role. They now see them only while they may see every folder searched.
+- **Results past their last day** (`PINAX_JOB_DAYS`) were kept, and could be opened, until Pinax restarted. They now
+  end on the day they say, and are deleted within the hour, as are sign-ins that have ended, which were never deleted.
+- **A search's CSV asked for twice at once** gave the second download only what had been written so far.
+- **CSV downloads** could hold a cell a spreadsheet runs as a formula, from a file's extension, an account's name, or
+  a person's or lab's name. All of them, those made in the page too, now mark such text as text.
+- **The scan picker and *Compare with*** showed the day a scan was taken in UTC, so an evening's scan could read as the
+  next day's. They show the reader's own, as the rest of the page does, with the time when two fall on one day.
+- **Cleanup suggestions** leave out folders that would free less than a gigabyte.
+
+### Security
+
+- **A Content-Security-Policy** on every page: Pinax's own scripts only, and none written into a page.
+- **opentelemetry-api 1.45.2**, for CVE-2026-126360. Pinax was not open to it: the library comes with FastAPI, and
+  Pinax does not use the part with the flaw.
+
 ## 0.14.1 (2026-12-29)
 
 A fix release, for five faults found in a review before the pilot: pages that failed on sites with more than eight

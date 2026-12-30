@@ -102,10 +102,24 @@ class Filesystem(Base):
     # How paths are shown: the root as people know it, when the scan host mounts it elsewhere.
     display_root: Mapped[str] = mapped_column(String(2048), default="")
     description: Mapped[str] = mapped_column(Text, default="")
-    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)  # false once retired (filesystems.py)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     snapshots: Mapped[list["Snapshot"]] = relationship(back_populates="filesystem", order_by="Snapshot.started_at")
+
+
+class Retirement(Base):
+    """A time a filesystem was out of use, for which no one is charged (filesystems.py): from the start of the day it
+    was retired until the start of the day it was in use again (null: it is retired now)."""
+
+    __tablename__ = "retirement"
+    __table_args__ = (UniqueConstraint("filesystem_id", "starts"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    filesystem_id: Mapped[int] = mapped_column(ForeignKey("filesystem.id", ondelete="CASCADE"), index=True)
+    starts: Mapped[date] = mapped_column(Date)
+    ends: Mapped[date | None] = mapped_column(Date, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class Price(Base):

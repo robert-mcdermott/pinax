@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Reports over one place (or the person's home): ages, file types, cold folders, owners, and file search.
 import {
-  $, $$, ageText, api, bytes, date, displayPath, emptyState, fsInfo, html, icon, mount, num, parseQuery, pct, placeHash,
-  placeQuery, raw, state, toast,
+  $, $$, ageText, api, bytes, csvCell, date, displayPath, emptyState, fsInfo, html, icon, mount, num, parseQuery, pct,
+  placeHash, placeQuery, raw, state, toast,
 } from "/js/core.js";
 import { scopeHeader } from "/js/shell.js";
 import {
@@ -161,8 +161,7 @@ export async function viewCold(el, query) {
 }
 
 export function downloadCsv(name, header, rows) {
-  const cell = (v) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  const text = [header, ...rows].map((r) => r.map(cell).join(",")).join("\n");
+  const text = [header, ...rows].map((r) => r.map(csvCell).join(",")).join("\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
   a.download = name;

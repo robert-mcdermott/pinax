@@ -2,7 +2,7 @@
 // Shared page chrome for Pinax views: the sidebar, the scope header (breadcrumbs, scan date, and
 // links to the same folder in every report), and folder cards.
 import { saveButton } from "/js/views.js";
-import { $, $$, api, bytes, date, displayPath, fsInfo, hashAt, html, icon, mount, num, pct, placeHash, raw, setActiveNav, state, when } from "/js/core.js";
+import { $, $$, api, bytes, date, displayPath, fsInfo, hashAt, html, icon, mount, num, pct, placeHash, raw, retiredText, scanDates, setActiveNav, state, when } from "/js/core.js";
 import { ageBar, thresholdText } from "/js/viz.js";
 
 state.place = null; // the folder the person is looking at, carried between report pages
@@ -102,8 +102,9 @@ async function fillPicker(select, place, lab, asOf) {
     select.closest(".asof")?.classList.remove("older");
     select.closest(".asof")?.querySelector(".asof-latest")?.remove();
   }
-  select.innerHTML = days.map((d) => String(html`<option value="${d.latest ? "" : d.ready ? d.day : `totals:${d.day}`}"
-    ${d.day === shown ? raw("selected") : ""}>${date(`${d.day}T12:00:00Z`)}${d.latest ? " (latest)" : d.ready ? "" : " (folder totals only)"}</option>`)).join("");
+  const dates = scanDates(days.map((d) => d.taken_at));
+  select.innerHTML = days.map((d, i) => String(html`<option value="${d.latest ? "" : d.ready ? d.day : `totals:${d.day}`}"
+    ${d.day === shown ? raw("selected") : ""}>${dates[i]}${d.latest ? " (latest)" : d.ready ? "" : " (folder totals only)"}</option>`)).join("");
 }
 
 // One listener for every header's picker: the same page at the chosen scan, or History for a day only its folder
@@ -142,6 +143,8 @@ export function scopeHeader(route, place, { asOf, title, lede = "", actions = ""
       ${asOf ? html`<span class="asof ${state.at ? "older" : ""}">${icon("clock")}<label>As of the scan of <select class="select xs asof-pick" aria-label="Scan to show">
           <option selected>${date(asOf)}</option></select></label>${state.at ? html`<a class="asof-latest" href="${hashAt(null)}">Back to the latest</a>` : ""}</span>` : ""}
     </div>
+    ${place && retiredText(place.fs) ? html`<p class="callout">${icon("archive")} <b>${retiredText(place.fs)}.</b> ${fsInfo(place.fs).name} is no longer
+      scanned or charged for; its old scans can still be opened.</p>` : ""}
     <nav class="subnav" aria-label="Reports for this folder">${REPORTS.map(([r, ic, label]) =>
       html`<a href="${placeHash(r, place, extra)}" class="${r === route ? "active" : ""}">${icon(ic)}${label}</a>`)}</nav>`;
 }

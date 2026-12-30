@@ -10,6 +10,7 @@ from .. import __version__, categories
 from ..auth import DEMO_COOKIE, Identity, current_identity
 from ..config import get_settings
 from ..db import get_session
+from ..filesystems import retired_days
 from ..index import METRICS, dimensions
 from ..models import Filesystem, Lab, LabMembership, User
 from ..serialize import fs_json, user_json
@@ -25,9 +26,11 @@ class DemoLogin(BaseModel):
 @router.get("/config")
 def public_config(session: Session = Depends(get_session)):
     s = get_settings()
-    filesystems = session.scalars(select(Filesystem).where(Filesystem.active.is_(True)).order_by(Filesystem.name))
+    filesystems, days = session.scalars(select(Filesystem).order_by(Filesystem.name)).all(), retired_days(session)
     return {
-        "filesystems": [fs_json(f) for f in filesystems],
+        "filesystems": [fs_json(f) for f in filesystems if f.active],
+        # Out of use, but their past charges and saved links still open them: their names, and paths as people know them.
+        "retired_filesystems": [fs_json(f, days.get(f.id)) for f in filesystems if not f.active],
         "app_name": s.app_name, "version": __version__, "environment": s.environment, "auth_mode": s.auth_mode,
         "cold_bucket": cold_bucket(s), "search_max_rows": s.search_max_rows,
         "metrics": list(METRICS) + [f"cat:{c.key}" for c in categories.current(session)],

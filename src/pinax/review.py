@@ -16,7 +16,6 @@ Access given before 0.12.0 has no date: Pinax did not record it. Deactivated peo
 are counted, not listed.
 """
 
-import csv
 import io
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -24,6 +23,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
+from . import csvtext
 from .config import get_settings
 from .db import utcnow
 from .models import ApiToken, AuditEvent, FolderOwner, Lab, LabFolder, LabMembership, User
@@ -191,7 +191,7 @@ def sign_off(session: Session, actor: User, note: str = "") -> None:
 def csv_text(data: dict) -> str:
     """One row for each piece of access each active person has (or one saying they have none)."""
     buf = io.StringIO()
-    out = csv.writer(buf)
+    out = csvtext.Writer(buf)
     out.writerow(CSV_FIELDS)
     roles = defaultdict(list)
     for r in data["roles"]:

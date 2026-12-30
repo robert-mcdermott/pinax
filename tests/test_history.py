@@ -328,8 +328,9 @@ def _get(client, user: str, endpoint: str, **params):
 
 def test_scan_days_say_which_are_kept_in_full(months):
     days = _get(months, "ivy", "scan-days", fs="fast").json()["days"]
-    assert days == [{"day": "2026-08-30", "ready": True, "latest": True}, {"day": "2026-07-31", "ready": True, "latest": False},
-                    {"day": "2026-07-01", "ready": False, "latest": False}]  # two kept; the first pruned
+    assert [(d["day"], d["ready"], d["latest"]) for d in days] == [
+        ("2026-08-30", True, True), ("2026-07-31", True, False), ("2026-07-01", False, False)]  # two kept; the first pruned
+    assert days[0]["taken_at"] == "2026-08-30T08:00:00Z"  # the page shows the day it was where the reader is
     home = [d["day"] for d in _get(months, "ivy", "scan-days").json()["days"]]
     assert home == ["2026-08-30", "2026-07-31", "2026-07-01"]  # Secure was scanned on two of those days
     assert [d["day"] for d in _get(months, "ada", "scan-days", lab="alpha").json()["days"]] == home

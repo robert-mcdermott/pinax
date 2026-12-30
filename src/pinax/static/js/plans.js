@@ -2,13 +2,13 @@
 // Cleanup plans: the folders each lab means to free space from, and how (plans.py). Pinax deletes, moves, and
 // compresses nothing: a plan records what a lab means to do, and later scans show what happened. Folders are added
 // from the age map's panel; the plan page lists them for each of the person's labs.
-import { $, $$, api, bytes, date, displayPath, emptyState, html, icon, modal, mount, num, parseQuery, placeHash, raw, state, toast } from "/js/core.js";
+import { $, $$, api, bytes, date, displayPath, emptyState, html, icon, modal, mount, num, parseQuery, placeHash, raw, retiredText, state, toast } from "/js/core.js";
 import { charge } from "/js/charges.js";
 import { downloadCsv } from "/js/reports.js";
 import { renderSidebar } from "/js/shell.js";
 
 const ACTIONS = { delete: "Delete", move: "Move", compress: "Compress" };
-export const actionText = (item) => (item.action === "move" ? `Move to ${item.to?.name ?? "another filesystem"}` : ACTIONS[item.action]);
+export const actionText = (item) => (item.action === "move" ? `Move to ${item.to?.name ?? "another filesystem"}${item.to && retiredText(item.to.slug) ? " (retired)" : ""}` : ACTIONS[item.action]);
 const planHash = (lab) => `#/plans${lab ? `?lab=${encodeURIComponent(lab)}` : ""}`;
 const totalText = (t) => `${num(t.folders)} folder${t.folders === 1 ? "" : "s"} · ${bytes(t.bytes)}`;
 /** What a plan would save a month, in a few words. */
@@ -179,7 +179,8 @@ function savingsNote(s) {
 function planCard(p) {
   const s = p.savings;
   const can = p.can_change;  // a lab's PI, delegates, and administrators; others read it
-  const todo = p.items.filter((i) => i.progress.status !== "done");
+  const todo = p.items.filter((i) => !["done", "retired"].includes(i.progress.status));
+  const retired = p.items.filter((i) => i.progress.status === "retired");
   const done = p.items.filter((i) => i.progress.status === "done");
   const progressText = (i) => (i.progress.status === "partly done" ? `${bytes(i.progress.freed)} freed${i.progress.since ? ` by ${date(i.progress.since)}` : ""}` : "");
   return html`<section class="card flush">
@@ -220,6 +221,14 @@ function planCard(p) {
         <td class="hide-narrow nowrap">${date(i.added_at)}<div class="sub">${i.added_by || ""}</div></td>
         <td class="right">${can ? html`<button class="icon-btn" title="Take it out" aria-label="Take ${i.name} out of the plan" data-item="${i.id}" data-do="remove">${icon("x")}</button>` : ""}</td></tr>`)}
       </tbody></table></div>` : ""}
+    ${retired.length ? html`<h3 style="margin:0;padding:4px 22px 6px">Filesystem retired</h3>
+      <p class="small muted" style="margin:0;padding:0 22px 6px">Nothing is left to do for these: their filesystem was retired first.</p>
+      <div class="table-wrap"><table class="table"><thead><tr><th>Folder</th><th>What was planned</th><th>Filesystem</th><th class="hide-narrow">Added</th><th></th></tr></thead><tbody>
+      ${retired.map((i) => html`<tr><td><span class="title-cell">${i.name}</span><div class="sub">${displayPath(i.fs, i.path)}</div></td>
+        <td class="nowrap">${actionText(i)}</td><td>${i.fs_name}<div class="sub">${retiredText(i.fs)}</div></td>
+        <td class="hide-narrow nowrap">${date(i.added_at)}<div class="sub">${i.added_by || ""}</div></td>
+        <td class="right">${can ? html`<button class="icon-btn" title="Take it out" aria-label="Take ${i.name} out of the plan" data-item="${i.id}" data-do="remove">${icon("x")}</button>` : ""}</td></tr>`)}
+      </tbody></table></div>` : ""}
     ${!p.items.length ? html`<div style="padding:0 22px 18px">${emptyState("archive", "Nothing planned yet", can ? "Open a folder on the age map and add it from its panel, or add a suggestion below."
       : `Its ${p.lab.kind === "department" ? "owner" : "PI"} and delegates add folders to it from the age map.`)}</div>`
       : html`<div class="toolbar" style="padding:0 22px 16px"><button class="btn btn-ghost btn-sm" data-csv="${p.lab.slug}">${icon("download")}Download CSV</button></div>`}
@@ -231,13 +240,13 @@ const SUGGESTED = { workflow: "Made again by running the workflow", compress: "C
 
 /** Folders worth adding to the plan, each with what it would free and save on its own. */
 function suggestionsTable(list, currency, can = true) {
-  if (!list.length) return html`<p class="small muted" style="padding:0 22px 16px;margin:0">No suggestions: no workflow working folders, uncompressed sequencing data, or large cold folders outside the plan.</p>`;
+  if (!list.length) return html`<p class="small muted" style="padding:0 22px 16px;margin:0">No suggestions: no workflow working folders, uncompressed sequencing data, or large cold folders outside the plan that would free a gigabyte or more.</p>`;
   return html`<h3 style="margin:0;padding:4px 22px 6px">Suggestions</h3><div class="table-wrap"><table class="table"><thead><tr><th>Folder</th><th>Why</th>
       <th class="num">Size</th><th class="num">Frees</th><th class="num">Saves a month</th><th></th></tr></thead><tbody>
     ${list.map((s, i) => html`<tr><td><a class="rowlink" href="${placeHash("explore", { fs: s.fs, path: s.path })}">${s.name}</a><div class="sub">${displayPath(s.fs, s.path)}</div></td>
       <td>${s.what}<div class="sub">${SUGGESTED[s.kind]}</div></td><td class="num nowrap">${bytes(s.bytes)}</td>
       <td class="num nowrap">${s.estimate ? "about " : ""}${bytes(s.freed)}</td>
-      <td class="num nowrap">${s.saves == null ? html`<span class="muted">no price</span>` : `${s.estimate ? "about " : s.action === "move" ? "up to " : ""}${charge(s.saves, currency)}`}</td>
+      <td class="num nowrap">${s.saves == null ? html`<span class="muted">no price</span>` : `${!Number(s.saves) ? "" : s.estimate ? "about " : s.action === "move" ? "up to " : ""}${charge(s.saves, currency)}`}</td>
       <td class="right">${can ? html`<button class="btn btn-secondary btn-sm" data-suggestion="${i}">${icon("plus")}Add</button>` : ""}</td></tr>`)}
     </tbody></table></div>
     <p class="small muted" style="margin:0;padding:8px 22px 16px">Each saving is the folder's on its own, at today's prices; moving cold data saves less than deleting it, by what it costs where it goes.</p>`;

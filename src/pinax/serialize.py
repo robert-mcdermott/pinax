@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """JSON views of catalog objects."""
 
-from datetime import datetime
+from datetime import date, datetime
 
 from .models import Filesystem, FolderStat, Lab, LabFolder, User
 
@@ -42,9 +42,10 @@ def join_root(root: str, name: str) -> str:
     return (root if root.endswith("/") else root + "/") + name if name else root
 
 
-def fs_json(fs: Filesystem) -> dict:
+def fs_json(fs: Filesystem, retired: date | None = None) -> dict:
     return {"slug": fs.slug, "name": fs.name, "root": fs.root, "display_root": fs.display_root or fs.root,
-            "description": fs.description, "active": fs.active}
+            "description": fs.description, "active": fs.active,
+            "retired": retired.isoformat() if retired else None}
 
 
 def user_json(u: User) -> dict:

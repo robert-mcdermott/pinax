@@ -25,6 +25,7 @@ from .categories import AGE_BUCKETS, bucket_edges, fingerprint
 from .categories import current as current_categories
 from .config import Settings, get_settings
 from .db import utcnow
+from .filesystems import out_of_use
 from .index import SnapshotIndex, Stats
 from .ingest.build import INDEX_VERSION, BuildError, build_index, check_manifest, parse_size, read_manifest
 from .models import AuditEvent, Filesystem, FolderStat, Snapshot, SnapshotStatus
@@ -196,7 +197,8 @@ def run_scan(fs: Filesystem, settings: Settings, *, extra_args: list[str] | None
 def find_filesystem_for(session: Session, root: str, slug: str | None) -> Filesystem | None:
     if slug:
         return session.scalar(select(Filesystem).where(Filesystem.slug == slug))
-    return session.scalar(select(Filesystem).where(Filesystem.root == root))
+    return session.scalar(select(Filesystem).where(Filesystem.root == root)  # one in use, before one retired
+                          .order_by(Filesystem.active.desc(), Filesystem.id.desc()).limit(1))
 
 
 @contextmanager
@@ -223,7 +225,7 @@ def _scan_fields(snap: Snapshot, manifest: dict, scan_dir: Path) -> None:
     snap.host = manifest.get("host", "")
 
 
-def _started(manifest: dict) -> datetime:
+def scan_started(manifest: dict) -> datetime:
     value = manifest.get("started_at")
     return datetime.fromisoformat(value).astimezone(UTC).replace(tzinfo=None) if value else utcnow()
 
@@ -235,7 +237,7 @@ def record_scan(session: Session, scan_dir: Path, manifest: dict, fs: Filesystem
     with ingest_lock(settings or get_settings()):
         if session.scalar(select(Snapshot.id).where(Snapshot.scan_id == manifest["scan_id"])) is not None:
             return None
-        snap = Snapshot(filesystem_id=fs.id, scan_id=manifest["scan_id"], started_at=_started(manifest),
+        snap = Snapshot(filesystem_id=fs.id, scan_id=manifest["scan_id"], started_at=scan_started(manifest),
                         status=status, message=message)
         _scan_fields(snap, manifest, Path(scan_dir).resolve())
         session.add(snap)
@@ -280,7 +282,9 @@ def _ingest(session: Session, scan_dir: Path, *, fs_slug: str | None, allow_inco
     if existing is not None and only_new:
         raise IngestError(f"scan {manifest['scan_id']} is already recorded as snapshot {existing.id} ({existing.status})")
 
-    started = _started(manifest)
+    started = scan_started(manifest)
+    if (why := out_of_use(session, fs, started)) is not None:
+        raise IngestError(why)
     snap = existing or Snapshot(filesystem_id=fs.id, scan_id=manifest["scan_id"], started_at=started)
     snap.status = SnapshotStatus.BUILDING
     snap.message = ""
@@ -299,13 +303,15 @@ def _ingest(session: Session, scan_dir: Path, *, fs_slug: str | None, allow_inco
                              threads=settings.build_threads, allow_incomplete=allow_incomplete,
                              previous=Path(prev.index_dir) if prev else None,
                              categories=current_categories(session), progress=progress)
+        _record_build(session, snap, index_dir, result, manifest, settings, prev)
+        session.flush()
     except Exception as e:  # record the failure, then re-raise for the caller
+        session.rollback()  # what was recorded of it so far
+        shutil.rmtree(index_dir, ignore_errors=True)
         snap.status = SnapshotStatus.FAILED
         snap.message = str(e)
         session.commit()
         raise
-
-    _record_build(session, snap, index_dir, result, manifest, settings, prev)
     snap.status = SnapshotStatus.READY
     session.add(AuditEvent(action="snapshot.ingested",
                            summary=f"Ingested scan of {fs.name} taken {started:%Y-%m-%d %H:%M} UTC",

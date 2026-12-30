@@ -10,7 +10,6 @@
   what was recorded, with the detail as JSON.
 """
 
-import csv
 import io
 import json
 from collections.abc import Iterator
@@ -20,6 +19,7 @@ from datetime import date, datetime, time, timedelta
 from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from . import csvtext
 from .models import AuditEvent, Filesystem, Lab, LabFolder, User
 from .serialize import iso, join_root
 
@@ -27,7 +27,7 @@ from .serialize import iso, join_root
 KINDS = {
     "auth": "Signing in", "person": "People", "lab": "Labs and departments", "folder": "Folders",
     "plan": "Cleanup plans", "tag": "Tags", "category": "File categories", "mark": "Marked folders",
-    "cost": "Prices and charges", "capacity": "Capacity", "token": "API tokens", "view": "Saved views",
+    "filesystem": "Filesystems", "cost": "Prices and charges", "capacity": "Capacity", "token": "API tokens", "view": "Saved views",
     "snapshot": "Scans", "import": "Imports", "access": "Access reviews", "demo": "The demo",
 }
 CSV_FIELDS = ["time", "username", "name", "token", "action", "summary", "address", "source", "by", "detail"]
@@ -91,7 +91,7 @@ def _of_lab(session: Session, slug: str):
 
 def _in_folder(session: Session, slug: str | None, path: str | None):
     """Changes to a folder, to the folders in it, and to who owns the top-level folder it is in (a whole filesystem,
-    without a path). Folders are recorded by their path (plans, tags, marks) or, for who owns them, by filesystem and
+    and when it was retired or brought back, without a path). Folders are recorded by their path (plans, tags, marks) or, for who owns them, by filesystem and
     top-level folder."""
     fs = session.scalar(select(Filesystem).where(Filesystem.slug == (slug or "")))
     if fs is None:
@@ -105,7 +105,9 @@ def _in_folder(session: Session, slug: str | None, path: str | None):
     owner = and_(_text(AuditEvent.detail, "fs") == fs.slug, AuditEvent.action == "folder.mapped")
     if path != root:
         owner = and_(owner, _text(AuditEvent.detail, "folder") == path[len(root) + 1:].split("/", 1)[0])
-    return or_(below, owner)
+        return or_(below, owner)
+    itself = and_(AuditEvent.action.startswith("filesystem."), _text(AuditEvent.detail, "filesystem") == fs.slug)
+    return or_(below, owner, itself)
 
 
 def actions(session: Session) -> list[dict]:
@@ -152,7 +154,7 @@ def page(session: Session, f: Filters, offset: int = 0, limit: int = 50) -> dict
 def csv_rows(session: Session, f: Filters) -> Iterator[str]:
     """Every matching event as CSV, newest first, as recorded, a thousand at a time."""
     buf = io.StringIO()
-    out = csv.writer(buf)
+    out = csvtext.Writer(buf)
     out.writerow(CSV_FIELDS)
     q = query(session, f).options(selectinload(AuditEvent.actor)).execution_options(yield_per=1000)
     for n, e in enumerate(session.scalars(q), 1):

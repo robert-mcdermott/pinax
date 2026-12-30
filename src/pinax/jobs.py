@@ -3,14 +3,16 @@
 than a page may wait (`PINAX_QUERY_TIMEOUT`). Run in the background, it is done by Pinax's own worker threads, at most
 `PINAX_WIDE_QUERIES` at once (taking the same turns as whole-filesystem queries in pages), each within
 `PINAX_JOB_TIMEOUT`, and writes every match, in order, to a Parquet file under VAR_ROOT/jobs, kept for
-`PINAX_JOB_DAYS`. A job searches the scans the person saw when they asked; only they and administrators see it. A job
-left queued or running when Pinax stops is marked as stopped when it starts again."""
+`PINAX_JOB_DAYS`. A job searches the scans the person saw when they asked; only they see it, for as long as they may
+still see every folder it searched, and those who see everything. A job left queued or running when Pinax stops is marked as stopped when it starts again."""
 
 import dataclasses
+import os
 import shutil
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -20,7 +22,9 @@ from sqlalchemy.orm import Session
 from . import limits, metrics
 from .auth import Identity
 from .config import get_settings
+from .csvtext import cell_sql
 from .db import session_scope, utcnow
+from .index import FIRST_TIME, LAST_TIME
 from .models import Filesystem, SearchJob, Snapshot
 
 QUEUED, RUNNING, DONE, FAILED, STOPPED = "queued", "running", "done", "failed", "stopped"
@@ -123,8 +127,26 @@ def _run(job_id: int) -> None:
         shutil.rmtree(out, ignore_errors=True)
 
 
-def can_see(ident: Identity, job: SearchJob) -> bool:
-    return ident.sees_all or job.user_id == ident.user.id
+def _cutoff() -> datetime:
+    return utcnow() - timedelta(days=get_settings().job_days)
+
+
+def seen(session: Session, ident: Identity, jobs: list[SearchJob]) -> list[SearchJob]:
+    """Those of `jobs` a person may see, until their results expire: every one for those who see everything, and
+    otherwise their own, while they may still see every folder searched (results name the files in them)."""
+    kept = [j for j in jobs if j.created_at >= _cutoff()]
+    if ident.sees_all:
+        return kept
+    filesystems = {f.slug: f for f in session.scalars(select(Filesystem))}
+
+    def may(place: dict) -> bool:
+        fs = filesystems.get(place["fs"])
+        if fs is None:
+            return False
+        inside = place["path"].removeprefix(fs.root.rstrip("/")).strip("/")
+        return ident.can_view_folder(fs.id, inside.split("/", 1)[0] or None)
+
+    return [j for j in kept if j.user_id == ident.user.id and all(may(p) for p in j.request["places"])]
 
 
 def stop_or_delete(session: Session, job: SearchJob) -> None:
@@ -137,13 +159,17 @@ def stop_or_delete(session: Session, job: SearchJob) -> None:
 
 
 def recover() -> None:
-    """At start-up: jobs left queued or running were stopped with Pinax; results older than PINAX_JOB_DAYS go."""
-    settings = get_settings()
-    cutoff = utcnow() - timedelta(days=settings.job_days)
+    """At start-up: jobs left queued or running were stopped with Pinax."""
     with session_scope() as s:
         for job in s.scalars(select(SearchJob).where(SearchJob.status.in_((QUEUED, RUNNING)))):
             job.status, job.message, job.finished_at = STOPPED, "Pinax stopped while it ran", utcnow()
-        for job in s.scalars(select(SearchJob).where(SearchJob.created_at < cutoff)):
+
+
+def expire() -> None:
+    """Delete the results older than PINAX_JOB_DAYS (main.tidy)."""
+    with session_scope() as s:
+        for job in s.scalars(select(SearchJob).where(SearchJob.created_at < _cutoff(),
+                                                     SearchJob.status.not_in((QUEUED, RUNNING)))):
             shutil.rmtree(job_dir(job.id), ignore_errors=True)
             s.delete(job)
 
@@ -189,22 +215,29 @@ def results(job: SearchJob, *, offset: int = 0, limit: int = 500) -> list[dict]:
 
 
 # A page's times (index.iso_from_epoch), in SQL: seconds, and microseconds if there are any.
-_TIME = """replace(strftime(make_timestamp(round({t} * 1e6)::BIGINT), '%Y-%m-%dT%H:%M:%S.%fZ'), '.000000Z', 'Z')"""
+_TIME = f"""replace(strftime(make_timestamp(round(least(greatest({{t}}, {FIRST_TIME}), {LAST_TIME}) * 1e6)::BIGINT), '%Y-%m-%dT%H:%M:%S.%fZ'), '.000000Z', 'Z')"""
 
 
 def write_csv(job: SearchJob, columns: list[str]) -> Path | None:
     """Everything a job found as a CSV file, made the first time it is asked for, with the columns and values a
-    page's CSV has (api/explore.py); None if there is nothing."""
-    out = job_dir(job.id) / "files.csv"
-    values = {"alloc": "alloc_bytes", "mtime": _TIME.format(t="mtime"), "atime": _TIME.format(t="atime")}
+    page's CSV has (api/explore.py); None if there is nothing. It has its name only once it is whole, so that a
+    download asked for meanwhile is not given part of it."""
+    out = job_dir(job.id) / "found.csv"
+    values = {"alloc": "alloc_bytes", "mtime": _TIME.format(t="mtime"), "atime": _TIME.format(t="atime"),
+              **{c: cell_sql(c) for c in ("category", "ext", "owner")}}
     with duckdb.connect() as con:
         if (found := _found(con, job)) is None:
             return None
         if not out.exists():
             rows, order = found
             select_ = ", ".join(f'{values[c]} AS "{c}"' if c in values else c for c in columns)
-            con.execute(f"COPY (SELECT {select_} FROM (SELECT * FROM {rows} ORDER BY {order})) "
-                        f"TO {_quote(str(out))} (HEADER, DELIMITER ',')")
+            part = out.with_name(f"{out.name}.{uuid.uuid4().hex}")
+            try:
+                con.execute(f"COPY (SELECT {select_} FROM (SELECT * FROM {rows} ORDER BY {order})) "
+                            f"TO {_quote(str(part))} (FORMAT csv, HEADER, DELIMITER ',')")
+                os.replace(part, out)
+            finally:
+                part.unlink(missing_ok=True)
     return out
 
 

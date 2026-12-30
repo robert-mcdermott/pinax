@@ -71,8 +71,8 @@ def split(env):
         yield c
 
 
-def _brute() -> dict[str, Fraction]:
-    """Hour by hour through September: each value's exclusive size, and the lab's."""
+def _brute(used=lambda at: True) -> dict[str, Fraction]:
+    """Hour by hour through September, while Fast was in use (`used`): each value's exclusive size, and the lab's."""
     start, end = datetime(2026, 9, 1), datetime(2026, 10, 1)
     acc = {"A": Fraction(0), "B": Fraction(0), "C": Fraction(0), "lab": Fraction(0)}
     t = start
@@ -84,6 +84,8 @@ def _brute() -> dict[str, Fraction]:
         acc["B"] += size["alpha_lab/grant_a/sub"]
         acc["C"] += Fraction(size["alpha_lab/both"], 2)
         t += timedelta(hours=1)
+        if not used(t):
+            break
     return acc
 
 

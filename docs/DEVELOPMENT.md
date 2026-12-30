@@ -99,6 +99,8 @@ src/pinax/
   review.py        the access review: who has access to what, since when, what is worth a look; its sign-off
   ownership.py     who owned each top-level folder when, for charging past months
   costs.py         prices and free tiers per filesystem, from a day on
+  filesystems.py   retiring a filesystem and bringing it back, and when each was out of use
+  csvtext.py       CSV that is safe to open in a spreadsheet
   charges.py       monthly charges: time-weighted, per lab or department and filesystem; and the months ahead
   forecast.py      where a size is heading: the trend of its recent scans, with a range and a backtest
   capacity.py      each filesystem's capacity, what the storage reports, and when it fills
@@ -146,7 +148,10 @@ tests/             pytest suite; scanfix.py writes exact fs-inventory-shaped sca
   `_measures()` in `crosscheck.py`.
 - **Age buckets use whole microseconds** (`epoch_us`), never fractional days, so a file exactly on an edge is
   in the older bucket, as in fs-inventory rollup.
-- **Times** come out of DuckDB as epoch seconds (`epoch(...)`), never as timezone-aware values.
+- **Times** come out of DuckDB as epoch seconds (`epoch(...)`), never as timezone-aware values, and go out through
+  `iso_from_epoch`: a filesystem can hold a date that Python and calendars do not.
+- **CSV** is written with `csvtext.Writer` (in SQL, `csvtext.cell_sql`; in the page, `downloadCsv`), so that no cell
+  runs as a formula in a spreadsheet.
 - **Schema changes** to the catalog are migrations (Alembic, `src/pinax/migrations/versions/`): edit `models.py`,
   bring a catalog up to date (`uv run pinax db upgrade`), then `uv run pinax db revision "What it changes"` writes
   the next revision from the difference. Read it before keeping it: Alembic sees a renamed column as one dropped
@@ -203,6 +208,7 @@ The interface is plain HTML, CSS, and JavaScript modules with no framework or bu
 
 - `js/core.js`: safe `html` templating, `api()`, formatting, icons, the header and theme toggle, toasts and
   modals, the hash router, and Pinax helpers (`displayPath`, `placeHash`, `parseQuery`).
+- `js/theme.js`: the chosen theme, before the page is drawn; `js/home.js`: the front page.
 - `js/viz.js`: age buckets, color modes, size metrics, legends, and small charts (age bars, histograms, bars).
 - `js/treemap.js`: the squarified treemap, drawn as positioned links so tiles are real navigation targets.
 - `js/timechart.js`: charts over time (stacked columns and lines on a shared date axis, with a hover and keyboard
@@ -229,6 +235,8 @@ The interface is plain HTML, CSS, and JavaScript modules with no framework or bu
   `placeQuery` to every place link and report request; `hashAt(day)` is the same page at another scan.
 - `js/explore.js`, `js/reports.js`, `js/admin.js`: the views. `js/app.js`: routes and the home page.
 - **Escape everything.** Build markup with `html`; use `raw()` only for markup you wrote.
+- **No scripts in markup**: no `<script>` with code in it and no `onclick=`, which the Content-Security-Policy
+  (`PAGE_POLICY` in `main.py`) stops. Put the code in a file under `js/` and use `addEventListener`.
 - A view is `(element, query)`. The place (filesystem and path) lives in the URL, so every view is bookmarkable.
 
 ## Themes and colors
