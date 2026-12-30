@@ -97,6 +97,17 @@ export function date(iso, withTime = false) {
   if (withTime) Object.assign(opts, { hour: "numeric", minute: "2-digit" });
   return d.toLocaleString(undefined, opts);
 }
+/** Scans by the day each was taken, where the reader is; two on one day also by the time. */
+export function scanDates(isos) {
+  const days = isos.map((iso) => date(iso));
+  return days.map((d, i) => (days.indexOf(d) === days.lastIndexOf(d) ? d : date(isos[i], true)));
+}
+/** A value in a CSV file: text a spreadsheet would run as a formula gets an apostrophe in front (csvtext.py). */
+export function csvCell(v) {
+  let s = v == null ? "" : String(v);
+  if (/^[=+\-@\t\r]/.test(s) && !/^[-+]?[0-9]+(\.[0-9]+)?$/.test(s)) s = `'${s}`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
 export function ago(iso) {
   const d = parseTs(iso);
   if (!d) return "—";
@@ -554,8 +565,15 @@ export function daysBetween(fromIso, toIso) {
   if (!fromIso || !toIso) return null;
   return (new Date(toIso).getTime() - new Date(fromIso).getTime()) / 86400000;
 }
+/** A filesystem, in use or retired: past charges and saved links still lead to retired ones. */
 export function fsInfo(slug) {
-  return (state.config?.filesystems || []).find((f) => f.slug === slug) || null;
+  return [...(state.config?.filesystems || []), ...(state.config?.retired_filesystems || [])].find((f) => f.slug === slug) || null;
+}
+/** When a filesystem out of use was retired, in words; nothing for one in use. */
+export function retiredText(slug) {
+  const f = fsInfo(slug);
+  if (!f || f.active) return "";
+  return f.retired ? `Retired on ${date(`${f.retired}T12:00:00Z`)}` : "No longer in use";
 }
 // Paths are shown with the filesystem's display root (the path people know), not the scan host's.
 export function displayPath(fs, path) {

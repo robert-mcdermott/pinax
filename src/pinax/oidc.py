@@ -284,7 +284,7 @@ def _page(title: str, message: str, actions: list[tuple[str, str]], status: int 
     body = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)} · Pinax</title><link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
-<script>try{{if(localStorage.getItem("pinax-theme")==="dark")document.documentElement.dataset.theme="dark"}}catch(e){{}}</script>
+<script src="/js/theme.js"></script>
 <link rel="stylesheet" href="/css/pinax.css">
 </head><body>
 <header class="topbar"><a class="brand" href="/" aria-label="Pinax home"><img class="brand-mark" src="/img/pinax-mark.svg" alt="">

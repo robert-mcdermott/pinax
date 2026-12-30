@@ -179,7 +179,8 @@ tier, at the filesystem's price. A month in which the price or the free tier cha
 month's charge is an estimate to the month's end, and a past month's may still change until your storage
 administrators close it; then it is final. *Month* picks another month; *Past months* lists them all, with those not
 closed yet marked. If a scan could not read some of the lab's folders, they are charged at the size last known, and
-the page says so.
+the page says so. A filesystem that was switched off is charged until the day it was retired; its folders in a past
+charge still open its last scans.
 
 ![Storage charges for a lab's month](images/charges-light.webp "Last month for the Lindqvist Lab: the price fell on the 16th and the lab's own 5 TB free tier began on the 10th, so the month is worked out in three parts.")
 
@@ -210,10 +211,11 @@ After each scan, each folder is:
 - **Moved?**, when it is no longer at its path but a folder with the same inode is somewhere else: it was renamed or
   moved, so nothing was freed. *It moved there* makes the plan follow it; *It is not the same folder* says it was not.
 - **To do**, with what it would save.
+- **Filesystem retired**, when the storage it was on was switched off before it was done: nothing is left to do.
 
 Compression is estimated from each file type's usual ratio. **Suggestions** lists folders worth adding: workflow
 working folders (Nextflow `work/`, Snakemake `.snakemake/`, conda package caches), large cold folders, and
-uncompressed sequencing data. A folder on legal hold, or kept until a date that has not come, cannot go in a plan.
+uncompressed sequencing data, each freeing a gigabyte or more. A folder on legal hold, or kept until a date that has not come, cannot go in a plan.
 
 ![Suggestions for a lab's plan](images/plan-suggestions-light.webp "Suggestions: folders worth adding, and why.")
 

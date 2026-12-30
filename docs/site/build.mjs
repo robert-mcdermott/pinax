@@ -56,7 +56,7 @@ const DOCS = [
   { group: 'Installation and operations', pages: [
     { slug: 'setup', title: 'Trying Pinax on your own data', file: 'SETUP.md', lede: 'One machine, one filesystem, a first scan, and your first people, in a few minutes.' },
     { slug: 'install', title: 'Installing on a server', file: 'DEPLOYMENT.md', intro: true, sections: ['Shape of a deployment', 'What you need', 'Install'], lede: 'Services, single sign-on or passwords, and a check that it all works.' },
-    { slug: 'scanning', title: 'Scans and ingest', file: 'DEPLOYMENT.md', sections: ['Scans', "Checking a filesystem's numbers"], lede: 'Scanning on a schedule, automatic ingest, what to keep, and checking the numbers.' },
+    { slug: 'scanning', title: 'Scans and ingest', file: 'DEPLOYMENT.md', sections: ['Scans', 'Retiring a filesystem', "Checking a filesystem's numbers"], lede: 'Scanning on a schedule, automatic ingest, what to keep, retiring a filesystem, and checking the numbers.' },
     { slug: 'database', title: 'The catalog and backups', file: 'DEPLOYMENT.md', sections: ['Catalog database', 'Backups'], lede: 'SQLite or PostgreSQL, moving between them, and backing up what cannot be made again.' },
     { slug: 'upgrading', title: 'Upgrading', file: 'DEPLOYMENT.md', sections: ['Upgrading'], lede: 'A new release, its migrations, and rebuilding indexes.' },
     { slug: 'sizing', title: 'Sizing', file: 'DEPLOYMENT.md', sections: ['Sizing'], lede: 'The server, disk, and memory a filesystem of a billion files needs, and how many people one process serves.' },

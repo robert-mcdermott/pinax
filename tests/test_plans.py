@@ -314,7 +314,28 @@ def test_the_index_finds_workflow_working_folders(workflows):
         ("tools/miniconda3/pkgs", "conda", 3000), ("home/.singularity/cache", "containers", 2500)}
 
 
-def test_suggestions_for_a_lab(workflows):
+@pytest.fixture
+def tiny(monkeypatch):
+    """These tests' folders are of a few thousand bytes, and all worth suggesting."""
+    from pinax import plans
+
+    monkeypatch.setattr(plans, "WORTHWHILE", 1)
+
+
+def test_suggestions_that_would_free_next_to_nothing_are_left_out(workflows, monkeypatch):
+    from pinax import plans
+
+    login(workflows, "ada")
+
+    def freed() -> list[int]:
+        return sorted(s["freed"] for s in workflows.get("/api/plans/suggestions", params={"lab": "alpha"}).json()["suggestions"])
+
+    assert plans.WORTHWHILE == 10**9 and freed() == []
+    monkeypatch.setattr(plans, "WORTHWHILE", 6000)
+    assert freed() == [6000, 8050, 9000, 10000]
+
+
+def test_suggestions_for_a_lab(workflows, tiny):
     login(workflows, "ada")
     got = workflows.get("/api/plans/suggestions", params={"lab": "alpha"}).json()["suggestions"]
     by = {(s["kind"], s["path"].removeprefix(ALPHA + "/")): s for s in got}
@@ -394,7 +415,7 @@ def test_a_planned_folder_protected_later_is_flagged(planner):
     assert item["protected"]["where"] == "above" and "legal hold" in item["protected"]["why"]
 
 
-def test_suggestions_leave_protected_folders_out(planner):
+def test_suggestions_leave_protected_folders_out(planner, tiny):
     login(planner, "ada")
     before = {s["path"] for s in planner.get("/api/plans/suggestions", params={"lab": "alpha"}).json()["suggestions"]}
     assert f"{ALPHA}/projects/2015_old" in before

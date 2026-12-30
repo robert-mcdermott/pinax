@@ -155,6 +155,7 @@ function fsLine(f, data) {
   return html`<div class="charge-line">
     <div class="charge-line-head"><h3>${f.fs_name}</h3><b class="nowrap">${f.unpriced && Number(f.charge) === 0 ? "Not charged" : charge(f.charge, cur)}</b></div>
     <p class="small muted">${sized(f.size, unit)} on average over the month${unit ? html`, ${sized(f.billable, unit)} of it charged` : ""}.</p>
+    ${f.retired ? html`<p class="small">${icon("archive")} Retired on ${dayText(`${f.retired}T00:00:00Z`)}: not charged for the days it was out of use.</p>` : ""}
     ${unreadNote(f, unit)}
     <ol class="plain-list periods">${f.periods.map((p) => period(p, data))}</ol>
     ${f.periods.length > 1 && !f.unpriced ? html`<p class="tiny muted">Each part is shown to the cent; the charge is worked out exactly and rounded once.</p>` : ""}
@@ -228,7 +229,7 @@ export async function viewChargeback(el, query) {
     <div class="stack">
       <div class="card flush"><div class="card-head"><h2>By filesystem</h2></div>
         <div class="table-wrap"><table class="table"><thead><tr><th>Filesystem</th><th>Price per month</th><th class="num hide-narrow">Labs' storage</th><th class="num hide-narrow">Unbilled</th><th class="num">Charge</th></tr></thead><tbody>
-        ${data.by_filesystem.map((f) => html`<tr><td><b>${f.fs_name}</b></td><td>${priceList(f)}</td>
+        ${data.by_filesystem.map((f) => html`<tr><td><b>${f.fs_name}</b>${f.retired ? html` <span class="chip chip-muted nowrap">retired ${dayText(`${f.retired}T00:00:00Z`)}</span>` : ""}</td><td>${priceList(f)}</td>
           <td class="num hide-narrow">${sized(f.size, unitOf(f))}</td><td class="num hide-narrow">${f.unbilled ? sized(f.unbilled, unitOf(f)) : "—"}</td>
           <td class="num nowrap">${charge(f.charge, cur)}</td></tr>`)}
         <tr class="total"><td><b>Total</b></td><td></td><td class="hide-narrow"></td><td class="hide-narrow"></td><td class="num nowrap"><b>${charge(data.total, cur)}</b></td></tr></tbody></table></div></div>

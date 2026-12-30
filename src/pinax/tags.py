@@ -459,7 +459,7 @@ def collection(session: Session, ident, wanted: list[tuple[int, str | None]]) ->
     by_path = {(m.filesystem_id, m.path): m for m in marks.values()}
     hits = []
     for key, tvs in have.items():
-        if not any(t in wanted_ids for t, _ in tvs):
+        if not any(t in wanted_ids for t, _ in tvs) or not fss[key[0]].active:
             continue
         tags_here = effective(*key)
         if all(any(t == w and (v is None or val == v) for t, val in tags_here) for w, v in wanted) and \

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """FastAPI application: the JSON API under /api and the static interface."""
 
+import asyncio
 import hmac
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -13,11 +14,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, jobs, metrics, migrate
+from . import __version__, jobs, metrics, migrate, signin
 from .api import router as api_router
 from .auth import ScriptPrefix
 from .config import get_settings, unsafe
-from .db import POOL_TIMEOUT, get_engine, init_db
+from .db import POOL_TIMEOUT, get_engine, init_db, session_scope
 from .limits import BUSY, GONE, QueryBudget, Stopped
 from .logs import RequestLog
 from .oidc import SignInState
@@ -26,6 +27,31 @@ from .snapshots import indexes
 
 STATIC = Path(__file__).parent / "static"
 log = logging.getLogger("pinax")
+
+
+TIDY_EVERY = 3600  # seconds
+
+# What a page may load: Pinax's own scripts, styles, and images, and nothing written into the page as a script. File
+# names and labels are escaped wherever they are shown; this is for the one that is not. Styles are also set on
+# elements themselves (bar widths, tile colors), which `unsafe-inline` allows for styles alone.
+PAGE_POLICY = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+               "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+
+
+def tidy() -> None:
+    """Delete what has passed its time: results of searches in the background, and sessions that have ended."""
+    jobs.expire()
+    with session_scope() as s:
+        signin.forget_ended(s)
+
+
+async def _keep_tidy() -> None:
+    while True:
+        try:
+            await anyio.to_thread.run_sync(tidy)
+        except Exception:
+            log.exception("Could not delete old searches and sign-ins; trying again later")
+        await asyncio.sleep(TIDY_EVERY)
 
 
 @asynccontextmanager
@@ -38,7 +64,11 @@ async def lifespan(_app: FastAPI):
     jobs.recover()
     log.info("Pinax %s started: environment %s, sign-in %s, catalog %s, data in %s", __version__, settings.environment,
              settings.auth_mode, migrate.describe(get_engine()), settings.var_root)
+    tidying = asyncio.create_task(_keep_tidy())
     yield
+    tidying.cancel()
+    with suppress(asyncio.CancelledError):
+        await tidying
     indexes.clear()
     log.info("Pinax stopped")
 
@@ -68,6 +98,8 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")
     response.headers.setdefault("X-Frame-Options", "DENY")
+    if request.url.path not in (app.docs_url, app.redoc_url):  # the API's own pages, whose scripts come from a CDN
+        response.headers.setdefault("Content-Security-Policy", PAGE_POLICY)
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
     else:

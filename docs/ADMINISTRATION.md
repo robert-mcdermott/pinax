@@ -191,7 +191,8 @@ did.
 
 - **Ready**: indexed and kept in full; click its date to open every report on that scan.
 - **Pruned**: its index was deleted to keep `PINAX_KEEP_SNAPSHOTS`; its folder history is kept, in *History*.
-- **Skipped**: automatic ingest found it but did not load it (an incomplete or unverified scan), with why.
+- **Skipped**: automatic ingest found it but did not load it (an incomplete or unverified scan, or one of a retired
+  filesystem), with why.
 - **Failed**: the index could not be built, with the error. Fix the cause and `pinax ingest` the scan again.
 
 Scans are added by `pinax scan` and automatic ingest ([Scans](DEPLOYMENT.md#scans)); `pinax rebuild` builds an index
@@ -251,6 +252,9 @@ month** takes a close back, to correct a mistake. Both are in the [audit log](#t
 
 If scans could not read some of the labs' folders, the page says how much is charged at the size last known. Give the
 scanning account access to them ([Storage health](#storage-health) lists them) before closing the month.
+
+A filesystem retired during the month is marked with the day, and charged until then
+([Retiring a filesystem](DEPLOYMENT.md#retiring-a-filesystem)).
 
 ## Tags
 

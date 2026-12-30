@@ -189,6 +189,7 @@ scheduled scans, and single sign-on, follow [docs/DEPLOYMENT.md](docs/DEPLOYMENT
 | `uv run pinax seed [--scale 1.0]` | Reset runtime data and build the demo (only when `PINAX_ENVIRONMENT=demo`) |
 | `uv run pinax filesystem add SLUG ROOT [--name N] [--display-root P]` | Register a filesystem |
 | `uv run pinax filesystem list` | List filesystems and their latest scan |
+| `uv run pinax filesystem retire SLUG [--on DAY]` | Take a filesystem out of use: not charged from that day, its past kept (`restore SLUG [--from DAY]` brings it back) |
 | `uv run pinax scan SLUG [--no-ingest] [-- fs-inventory options]` | Scan with fs-inventory, verify, and ingest |
 | `uv run pinax ingest SCAN_DIR [--fs SLUG] [--allow-incomplete]` | Build a snapshot index from a finished scan |
 | `uv run pinax ingest --watch [FOLDER] [--interval N] [--once] [--no-verify]` | Ingest each new verified scan under a folder (default `PINAX_SCAN_ROOT`) once |

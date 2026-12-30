@@ -78,8 +78,9 @@ def billing(env):
     return env
 
 
-def _brute(month: tuple[datetime, datetime]) -> dict[str, dict]:
-    """Hour by hour, from the scans, owners, prices, and free tiers above, written out again independently."""
+def _brute(month: tuple[datetime, datetime], used=lambda at: True) -> dict[str, dict]:
+    """Hour by hour, from the scans, owners, prices, and free tiers above, written out again independently, over the
+    hours Fast was in use (`used`)."""
     start, end = month
     hours = int((end - start) / timedelta(hours=1))
     counted = [(t, sizes) for t, status, sizes in SCANS if status in ("ready", "pruned")]
@@ -88,7 +89,7 @@ def _brute(month: tuple[datetime, datetime]) -> dict[str, dict]:
     for h in range(hours):
         at = start + timedelta(hours=h)
         sizes = next((s for t, s in reversed(counted) if t <= at), None)
-        if sizes is None:
+        if sizes is None or not used(at):
             continue
         price = Fraction(30 if at < datetime(2026, 9, 16) else 24, TB)
         held = {"alpha": 0, "beta": 0, "core": 0}

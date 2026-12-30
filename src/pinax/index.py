@@ -176,10 +176,15 @@ class Stats:
         }
 
 
+# The first and last seconds a calendar has a date for (the years 1 to 9999), as seconds since 1970. Some filesystems
+# keep any time a program sets, however absurd: one outside is shown as the nearer of these.
+FIRST_TIME, LAST_TIME = -62_135_596_800, 253_402_300_799
+
+
 def iso_from_epoch(epoch: float | None) -> str | None:
     if epoch is None:
         return None
-    return datetime.fromtimestamp(epoch, UTC).isoformat().replace("+00:00", "Z")
+    return datetime.fromtimestamp(min(max(epoch, FIRST_TIME), LAST_TIME), UTC).isoformat().replace("+00:00", "Z")
 
 
 def sum_stats(items: Iterable[Stats]) -> Stats:

@@ -3,7 +3,6 @@
 each lab or department is charged, for its members (and administrators); and closing a month, after which its charges
 are final."""
 
-import csv
 import io
 from fractions import Fraction
 
@@ -12,7 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import charges, costs
+from .. import charges, costs, csvtext
 from ..auth import Identity, current_identity, require_admin, require_sees_charges
 from ..config import get_settings
 from ..db import get_session, utcnow
@@ -122,7 +121,7 @@ def monthly_charges(month: str | None = None, fmt: str = "json", _: Identity = D
         raise HTTPException(422, str(e)) from e
     if fmt == "csv":
         buf = io.StringIO()
-        w = csv.writer(buf)
+        w = csvtext.Writer(buf)
         w.writerow(charges.STATEMENT_COLUMNS)
         w.writerows(charges.statement_rows(out))
         name = f"pinax-charges-{out['month']}{'' if out['status'] == charges.FINAL else '-' + out['status']}.csv"

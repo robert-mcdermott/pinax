@@ -26,6 +26,13 @@ def main() -> None:
     fs_add.add_argument("--display-root", default="", help="Root as people know it, if the scan host mounts it elsewhere")
     fs_add.add_argument("--description", default="")
     fs_sub.add_parser("list", help="List filesystems and their latest snapshot")
+    fs_retire = fs_sub.add_parser("retire", help="Take a filesystem out of use: not charged from that day, its past kept")
+    fs_retire.add_argument("slug")
+    fs_retire.add_argument("--on", metavar="YYYY-MM-DD", help="The first day it is not charged (default: today, in UTC)")
+    fs_restore = fs_sub.add_parser("restore", help="Bring a retired filesystem back into use")
+    fs_restore.add_argument("slug")
+    fs_restore.add_argument("--from", dest="since", metavar="YYYY-MM-DD",
+                            help="The day it is charged again from (default: today, in UTC; the day it was retired undoes that)")
 
     scan = sub.add_parser("scan", help="Scan a registered filesystem with fs-inventory, then ingest the scan")
     scan.add_argument("filesystem", help="Filesystem slug")
@@ -246,6 +253,8 @@ def _db_copy(engine, args: argparse.Namespace) -> int:
 def _filesystem(args: argparse.Namespace) -> int:
     from sqlalchemy import select
 
+    from . import filesystems
+    from .costs import CostError
     from .db import init_db, session_scope
     from .models import Filesystem
     from .snapshots import latest_snapshot
@@ -262,10 +271,28 @@ def _filesystem(args: argparse.Namespace) -> int:
             s.add(Filesystem(slug=args.slug, name=args.name or args.slug, root=args.root.rstrip("/") or "/",
                              display_root=args.display_root.rstrip("/"), description=args.description))
             print(f"Added filesystem {args.slug} at {args.root}")
+        elif args.action in ("retire", "restore"):
+            f = s.scalar(select(Filesystem).where(Filesystem.slug == args.slug))
+            if f is None:
+                print(f"error: no filesystem {args.slug}; see `pinax filesystem list`", file=sys.stderr)
+                return 2
+            try:
+                if args.action == "retire":
+                    day = filesystems.retire(s, None, f, args.on)
+                    print(f"Retired {f.name}. It is not charged from {day} on (UTC); what was charged before stays, and its old "
+                          f"scans still open.\nStop its scheduled scans: they are no longer loaded.")
+                else:
+                    day = filesystems.restore(s, None, f, args.since)
+                    print(f"{f.name} is in use again, and charged from {day} on (UTC). Start its scheduled scans again.")
+            except (filesystems.FilesystemError, CostError) as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 1
         else:
+            retired = filesystems.retired_days(s)
             for f in s.scalars(select(Filesystem).order_by(Filesystem.slug)):
                 snap = latest_snapshot(s, f)
                 when = f"latest scan {snap.started_at:%Y-%m-%d %H:%M} UTC" if snap else "not scanned yet"
+                when += f", retired {retired[f.id]}" if f.id in retired else "" if f.active else ", out of use"
                 print(f"{f.slug:<12} {f.root:<40} {when}")
     return 0
 
@@ -283,6 +310,10 @@ def _scan(args: argparse.Namespace) -> int:
         fs = s.scalar(select(Filesystem).where(Filesystem.slug == args.filesystem))
         if fs is None:
             print(f"error: no filesystem {args.filesystem}; add it with `pinax filesystem add`", file=sys.stderr)
+            return 2
+        if not fs.active:
+            print(f"error: {fs.name} is retired, so it is not scanned; if it is in use, bring it back with "
+                  f"`pinax filesystem restore {fs.slug}`", file=sys.stderr)
             return 2
         extra = [a for a in args.extra if a != "--"]
         try:

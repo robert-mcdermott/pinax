@@ -50,7 +50,9 @@ request ID, which is also the `X-Request-ID` of the response a person saw ([Logs
 | --- | --- | --- |
 | A new scan does not appear | Automatic ingest is not running, or the scan is not finished | *Scans* shows automatic ingest's state; `systemctl status pinax-ingest`. A scan is ingested once its manifest says it finished |
 | *Scans* says *skipped* | The scan's status was incomplete (stalled directories are missing) or it failed verification | Its message says why. Fix the cause and scan again; or, accepting lower bounds, `pinax ingest SCAN --allow-incomplete` |
+| *Scans* says *skipped*: the filesystem *was retired* | It was taken out of use, and a scan of it still runs | Stop its scan timer; or, if it is in use, `pinax filesystem restore SLUG`, then `pinax ingest` the scan ([Retiring a filesystem](DEPLOYMENT.md#retiring-a-filesystem)) |
 | *Scans* says *failed* | The index could not be built: usually the disk filled, or the scan is damaged | Its message says why; `pinax ingest` the scan again once fixed |
+| *Scans* says *building* long after the ingest stopped | The ingest was killed, or, in 0.14.1 and before, failed after the index was built: with "year ... is out of range" in the log, over a file dated outside the years 1 to 9999 | Upgrade, then `pinax ingest` the scan again |
 | `scan ... is already snapshot N` | The scan was ingested before | Nothing to do; to build its index again, `pinax rebuild N` |
 | `no filesystem is registered for ...` | The scan's root matches no filesystem | `pinax filesystem add` with the root the scan records, or `--fs SLUG` |
 | Automatic ingest *not responding* | The watcher stopped or hangs | `journalctl -u pinax-ingest`; `systemctl restart pinax-ingest` |

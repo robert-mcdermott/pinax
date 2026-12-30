@@ -29,9 +29,10 @@ from sqlalchemy import select
 
 from .config import Settings, get_settings
 from .db import session_scope, utcnow
+from .filesystems import out_of_use
 from .ingest.build import BuildError, read_manifest
 from .models import Filesystem, Heartbeat, Snapshot, SnapshotStatus
-from .snapshots import IngestError, find_filesystem_for, ingest_scan, record_scan
+from .snapshots import IngestError, find_filesystem_for, ingest_scan, record_scan, scan_started
 
 log = logging.getLogger("pinax.watch")
 
@@ -127,8 +128,10 @@ def watch_pass(folder: Path, *, fs_slug: str | None = None, allow_incomplete: bo
                             "`pinax filesystem add`", scan_dir, root)
                 result.unmatched.append(str(scan_dir))
                 continue
-            reason = None
-            if status == "incomplete" and not allow_incomplete:
+            reason = out_of_use(s, fs, scan_started(manifest))
+            if reason is not None:
+                pass
+            elif status == "incomplete" and not allow_incomplete:
                 stalled = len(manifest.get("stalled") or [])
                 reason = (f"the scan is incomplete ({stalled} directories given up on); "
                           "accept it with `pinax ingest --allow-incomplete`")

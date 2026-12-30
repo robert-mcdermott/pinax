@@ -379,7 +379,8 @@ of: it closes when the last request using it is done with it.
 Every report takes the scan to show: the latest by default, `snapshot` (an ID), or `at` (a day: each
 filesystem's newest scan taken by the end of it, so a home on several filesystems stays consistent). A day whose
 scan is no longer kept in full answers 410, except in History, which shows every scan's folder totals;
-`/api/scan-days` lists the days a place was scanned and which are kept. The interface keeps `at` in the address
+`/api/scan-days` lists the days a place was scanned (in UTC, with when each day's last scan was taken, which the
+picker shows on the reader's own calendar) and which are kept. The interface keeps `at` in the address
 and adds it to every place link and report request, so a chosen scan stays chosen.
 
 A request without a filesystem and path covers the person's *home*: each of their labs' folders (which may be
@@ -401,9 +402,11 @@ explanation rather than a gateway error.
 filesystem (for administrators, from *Find files*) runs in Pinax's own worker threads, at most `PINAX_WIDE_QUERIES`
 at once, taking the same turns as those of pages, each within `PINAX_JOB_TIMEOUT` (an hour), and writes every match,
 in order and with its owner's name, to a Parquet file for each filesystem under `VAR_ROOT/jobs`, kept for
-`PINAX_JOB_DAYS` (7). A job searches the scans the
-person saw when they asked; only they and administrators see it, and its CSV, with the columns and
-values *Find files*' has, is written once, when first asked for. A job left queued or running when Pinax stops is marked as stopped when it starts again.
+`PINAX_JOB_DAYS` (7). A job searches the scans the person saw when they asked. Only they see it, while they may still
+see every folder it searched, and those who see everything (`jobs.seen`). Its CSV, with the columns and values *Find
+files*' has, is written once, when first asked for, and gets its name when it is whole. A job left queued or running
+when Pinax stops is marked as stopped when it starts again. Once an hour (`main.tidy`), Pinax deletes the results past
+their last day, and the sign-in sessions that have ended.
 
 ## Forecasts
 
@@ -501,7 +504,8 @@ is shown too; with free tiers, those need not add up to the plan's.
 
 **Progress** comes from the scans after a folder was added: one gone (and not moved) is done; one compressed is
 done once it has shrunk by nine tenths of its estimate (recorded when it was added); one smaller than when added
-is partly done; one at another path with its inode freed nothing. What is done is shown with the scan that showed
+is partly done; one at another path with its inode freed nothing; one not done when its filesystem was retired has
+nothing left to free or save. What is done is shown with the scan that showed
 it (never a scan that could not read the folder: it is still to do then, at the size last known), and what it
 saves a month now: what the freed space would cost the lab if it were back, less what a moved folder
 costs where it went. What a plan would still save counts only what is not done. A plan downloads as CSV, a row per
@@ -510,9 +514,10 @@ folder, for the lab or the storage team.
 **Suggestions** for a lab's plan come from the latest scan of each of its folders: workflow working folders and
 package caches (`work_dirs`, found at build: what running the workflow makes again), the largest cold folders at the
 cold threshold (`cold_units`), and the folders with the most uncompressed sequencing data (`dir_ext`, estimated as
-for compression). Each comes with what it would free and save a month on its own; a folder planned or inside one is
-left out, a folder suggested twice is suggested for the larger saving, and one inside another suggested folder is
-left to it. On a million-file synthetic scan, the three queries take 8, 38, and 9 ms for a top-level folder.
+for compression). Each comes with what it would free and save a month on its own. A folder planned or inside one is
+left out, as is one that would free less than a gigabyte; a folder suggested twice is suggested for the larger
+saving, and one inside another suggested folder is left to it. On a million-file synthetic scan, the three queries
+take 8, 38, and 9 ms for a top-level folder.
 
 Administrators see **every lab's plan** (`/api/plans/all`, *Cleanup plans* without a lab chosen): what all of them
 would free and save, and what is done; per filesystem, what is to be freed, moved in, and freed so far; the largest
@@ -593,6 +598,7 @@ folder's owner, a price, a free tier), and in each stretch a lab's charge is
 Everything is worked out exactly, as fractions, and rounded half up to the currency's minor unit (cents, or whole
 units for currencies such as JPY) once per lab and filesystem, so a lab's total is the sum of its lines. Before a
 filesystem's first scan there is nothing to charge; storage on a filesystem with no price yet is shown, not charged.
+Nor is a filesystem charged while it is out of use (below).
 Folders no lab owns, and the files directly in the root, are unbilled. The month in progress is an estimate: the
 latest scan holds until the month's end.
 
@@ -603,6 +609,15 @@ owner's throughout. `/api/admin/costs/charges?month=YYYY-MM` returns every lab's
 month, by filesystem and folder, with the prices that applied, what is unbilled, and totals by filesystem; with
 `fmt=csv`, the month's statement for finance, a row for each lab or department on each filesystem and one for each
 filesystem's unbilled storage, marked estimate, open, or final. *Chargeback* shows it.
+
+**A retired filesystem** (`filesystems.py`, `pinax filesystem retire`) is charged until the start of the day it was
+retired, and again from the day it is brought back, if it is. Each time it was out of use is a row (`retirement`: a
+first day, and the day it was in use again or none), since a single day could not say that the time between is not
+charged; charges, and their split by tag, are cut there like any other change. `Filesystem.active` says whether it is
+in use now, for everything that shows the present: home pages, reports, forecasts, capacity, plans, metrics. A place on
+a retired filesystem still opens by its address, with the checks any place has. Retiring or restoring from a day that
+would change a closed month is refused. A scan taken while it was out of use is not loaded: an unmounted filesystem
+scans as an empty folder.
 
 **Closing a month** (`charges.close_month`, `POST /api/admin/costs/closed/YYYY-MM`) keeps all of that as it is then,
 in `closed_month`, and everything that shows the month's charges reads it from there: only then are they final. It is
@@ -676,6 +691,11 @@ the month shows at once; adding up the ranges overstates the range); storage no 
   the heads of its division (a site role, `user_role`), see its folders. Only storage administrators change the
   site's settings (`require_admin`), and only a lab's PI and delegates, or an administrator, tag its folders or plan
   its cleanup. Reads an administrator once made alone take `require_sees_all` or `require_sees_charges`.
+- **What a page may load**: a Content-Security-Policy (`main.PAGE_POLICY`) on every answer but the API's own
+  documentation lets a page run Pinax's own script files and nothing else, so that a name shown without being escaped
+  could still not run as code. No other site may frame a page.
+- **CSV downloads** (`csvtext.py`) put an apostrophe before text that a spreadsheet would run as a formula: anyone who
+  can name a file, or type a username, chooses what some cells hold.
 - **The audit log** (`audit.py`, *Audit log*), for those who see everything: found by person (by or about them),
   action or kind, lab (by name, and by the paths of its folders), folder (by path prefix, with `LIKE` wildcards
   escaped, and the mapping of its top-level folder), and day; paged, or streamed as CSV from a session of its own.

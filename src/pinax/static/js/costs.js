@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Costs, for administrators: what each filesystem's storage costs per month, and how much of it is free. Each price
 // and free tier applies from a day on, until the next; earlier ones are kept, so past months keep what they had.
-import { $$, api, date, emptyState, html, icon, modal, mount, raw, state, toast } from "/js/core.js";
+import { $$, api, date, emptyState, html, icon, modal, mount, raw, retiredText, state, toast } from "/js/core.js";
 import { renderSidebar } from "/js/shell.js";
 
 const KINDS = [["lab", "Every lab"], ["department", "Every department"]];
@@ -84,7 +84,7 @@ function card(f, data) {
   const tierRows = (rows) => rows.map((t) => html`<li><span>${t.bytes == null ? "back to its kind's" : freeText(t)} from ${date(`${t.starts}T12:00:00Z`)}${t.future ? html` <span class="chip chip-queued">scheduled</span>` : ""}</span>
     ${removeButton("free-tiers", t, `the free tier from ${t.starts}`)}</li>`);
   return html`<div class="card cost-card">
-    <div class="card-head"><h2>${f.name}</h2>
+    <div class="card-head"><h2>${f.name}${retiredText(f.fs) ? html` <span class="chip chip-muted">${retiredText(f.fs)}</span>` : ""}</h2>
       <span class="small ${f.price ? "" : "muted"}">${f.price ? html`<b>${money(f.price.price)}</b> per ${f.price.unit} per month, since ${date(`${f.price.starts}T12:00:00Z`)}` : "No price yet: its storage is not charged"}</span></div>
 
     <h3>Price per month</h3>

@@ -252,6 +252,7 @@ first, and treats each by the status fs-inventory gave it:
 | `complete` | runs `fs-inventory verify`, then ingests it (skip the verify with `--no-verify`) |
 | `running`, `interrupted` | leaves it alone and looks again next time, since it may still finish or be resumed |
 | `incomplete`, `failed` | records it on *Scans* as skipped, with why (`--allow-incomplete` ingests incomplete ones) |
+| any finished one, of a filesystem [retired](#retiring-a-filesystem) by then | records it on *Scans* as skipped |
 
 A scan is matched to its filesystem by its root, and is handled once: ingested, skipped, or failed with the error,
 all of which show on *Scans*. A failed or skipped scan is never retried automatically; fix the cause and run
@@ -294,6 +295,32 @@ Notes:
   own filesystems (filesets, exports, automounts), scan with `--cross-mounts` (add it to `PINAX_SCAN_EXTRA_ARGS`);
   otherwise each is counted as a folder not read, with nothing in it, and Pinax says its totals are lower bounds.
 - Scans in microseconds (the default) and in nanoseconds (`--time-unit ns`) are both accepted.
+
+## Retiring a filesystem
+
+When a filesystem's storage is switched off or replaced, stop its scheduled scan and retire it:
+
+```bash
+sudo systemctl disable --now pinax-scan@fast.timer
+```
+
+```bash
+pinax filesystem retire fast --on 2027-01-15
+```
+
+- **Charges** stop at the start of that day, in UTC: retired on 15 January, labs are charged for 14 of January's 31
+  days. Months before keep their charges, and closed months never change. The day may be past, but not in a month that
+  is closed: reopen the month first, or choose a day after it.
+- **It leaves** the home pages, reports, *Capacity*, collections, metrics, and alerts. In cleanup plans, its folders
+  not done yet are listed as *Filesystem retired*, with no saving to come.
+- **Its old scans stay**, and open from a past charge or a saved link for whoever could open them before. No one gains
+  access. Its indexes stay in `PINAX_VAR_ROOT`.
+- **Scans of it taken from that day on are not loaded**: what is mounted there then may be an empty folder. Automatic
+  ingest records them on *Scans* as skipped, and `pinax scan` refuses. Its last scans before that day still load.
+
+`pinax filesystem restore fast` brings it back from today, without charging for the days between. If it was retired by
+mistake, `--from` with the day it was retired undoes it. Both are in the audit log. A filesystem that only moves to new
+storage under the same path needs neither: keep scanning it.
 
 ## Checking a filesystem's numbers
 
@@ -532,6 +559,8 @@ Administrators set prices and free tiers on *Costs*; labs see their charges unde
   its current owner for earlier months.
 - **Deactivating a lab does not stop its charges.** Its folders stay mapped to it, so they are charged to it until
   they are moved or unmapped on *Folders and labs*.
+- **A retired filesystem is charged until the day it was retired** ([Retiring a filesystem](#retiring-a-filesystem)),
+  and not for the time it was out of use, if it comes back.
 - **Folders no one owns are not charged.** *Chargeback* lists them as unbilled; map them to a lab or department.
 - **The month in progress is an estimate**, as if the latest scan held until the month's end; statements for it
   are marked `estimate`.
@@ -646,6 +675,7 @@ any use of the emergency sign-in.
 | Pages are slow while a large search runs | Fewer whole-filesystem searches at once (`PINAX_WIDE_QUERIES`) leave the rest more of the cores ([Many people at once](#many-people-at-once)) |
 | People see "Pinax is busy: more people are using it at once than it can serve" | No catalog connection was free within 10 seconds (`pinax_catalog_busy_total`, and `Turned away` in the log). With PostgreSQL, raise `PINAX_DATABASE_POOL_SIZE` within the database's `max_connections`; see [Sizing](#sizing) |
 | Scan folders filling the disk | Pinax never deletes them: delete the folders of pruned snapshots (`pinax snapshots` lists each one's status and folder) |
+| Storage is switched off for good | Stop its scan timer, then `pinax filesystem retire SLUG` ([Retiring a filesystem](#retiring-a-filesystem)) |
 | An index was lost or damaged | `pinax rebuild SNAPSHOT_ID`, from its scan; `/api/health` is `degraded` and counts `indexes_missing` while one is missing |
 | Someone forgot their password, or is locked out (local sign-in) | Their page under *People and access*, *Set a new temporary password*; or `pinax user password USERNAME` |
 | Read the audit log | *Audit log*, for administrators and auditors: found by person, change, lab, folder, and day, with CSV ([The audit log](ADMINISTRATION.md#the-audit-log)); each person's and lab's page shows its recent changes, and *All data* the latest under *Recent activity*; every event is in the log too (`pinax.audit`, and `PINAX_AUDIT_LOG` if set), and the whole log is the catalog's `audit_event` table (below) |

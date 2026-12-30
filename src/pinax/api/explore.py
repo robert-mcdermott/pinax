@@ -2,7 +2,6 @@
 """Explore and report endpoints. Each takes an optional filesystem and path; without them, the
 request covers the person's home (all their folders, or every filesystem for administrators)."""
 
-import csv
 import io
 from datetime import date
 
@@ -10,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from .. import explore
+from .. import csvtext, explore
 from ..auth import Identity, current_identity
 from ..config import get_settings
 from ..db import get_session
@@ -80,7 +79,7 @@ def _change_csv(name: str, rows: list[dict]) -> StreamingResponse:
         lines = [[r["fs"], r["path"], (r["then"] or {}).get("bytes"), (r["now"] or {}).get("bytes"), r["delta"],
                   (r["then"] or {}).get("files"), (r["now"] or {}).get("files"), r["in_old"], r["in_new"]] for r in rows]
     buf = io.StringIO()
-    w = csv.writer(buf)
+    w = csvtext.Writer(buf)
     w.writerow(header)
     w.writerows(lines)
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
@@ -162,7 +161,7 @@ COLUMNS = ["fs", "path", "size", "alloc", "mtime", "atime", "category", "ext", "
 def _csv(rows: list[dict]) -> StreamingResponse:
     def gen():
         buf = io.StringIO()
-        w = csv.writer(buf)
+        w = csvtext.Writer(buf)
         w.writerow(COLUMNS)
         for r in rows:
             w.writerow([r.get(c) for c in COLUMNS])
@@ -197,14 +196,15 @@ def _job(session: Session, identity: Identity, job_id: int):
     from ..models import SearchJob
 
     job = session.get(SearchJob, job_id)
-    if job is None or not jobs.can_see(identity, job):
+    if job is None or not jobs.seen(session, identity, [job]):
         raise HTTPException(404, "No such search")
     return job
 
 
 @router.get("/files/jobs")
 def searches(identity: Identity = Depends(current_identity), session: Session = Depends(get_session)):
-    """A person's searches in the background (every one's, for administrators and auditors), newest first."""
+    """A person's searches in the background, of folders they still see (every one's, for administrators and
+    auditors), newest first."""
     from sqlalchemy import select
 
     from .. import jobs
@@ -213,7 +213,8 @@ def searches(identity: Identity = Depends(current_identity), session: Session = 
     q = select(SearchJob).order_by(SearchJob.created_at.desc())
     if not identity.sees_all:
         q = q.where(SearchJob.user_id == identity.user.id)
-    return {"searches": [jobs.job_json(session, j) for j in session.scalars(q.limit(200))],
+    found = jobs.seen(session, identity, session.scalars(q.limit(200)).all())
+    return {"searches": [jobs.job_json(session, j) for j in found],
             "days": get_settings().job_days}
 
 

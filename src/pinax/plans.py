@@ -100,6 +100,8 @@ def add(session: Session, ident: Identity, fs: Filesystem, path: str, action: st
     top = top_folder(fs, path)
     if top is None or not canonical(path, fs.root) or not ident.can_view_folder(fs.id, top):
         raise PlanError("That folder is not in the latest scan, or it is not shared with you", 404)
+    if not fs.active:
+        raise PlanError(f"{fs.name} is retired, so there is nothing to clean up on it", 409)
     lab = owner_of(session, fs, path)
     if lab is None:
         raise PlanError("No lab or department owns that folder, so it has no plan to go in")
@@ -188,7 +190,7 @@ def _outermost(items: list[CleanupItem], fs_id: int, path: str) -> CleanupItem |
     return min(around, key=lambda i: len(i.mark.path)) if around else None
 
 
-DONE, PARTLY, MOVED, TO_DO = "done", "partly done", "moved", "to do"
+DONE, PARTLY, MOVED, TO_DO, RETIRED = "done", "partly done", "moved", "to do", "retired"
 
 
 def _protected(session: Session, fs: Filesystem, path: str) -> dict | None:
@@ -200,8 +202,15 @@ def _protected(session: Session, fs: Filesystem, path: str) -> dict | None:
 
 
 def progress(session: Session, item: CleanupItem) -> dict:
-    """What later scans show of a planned folder: done, partly done, moved (nothing freed), or still to do; the
-    space freed, and since which scan."""
+    """What later scans show of a planned folder: done, partly done, moved (nothing freed), or still to do, or that its
+    filesystem was retired before it was done; the space freed, and since which scan."""
+    out = _shown_by_scans(session, item)
+    if out["status"] != DONE and not session.get(Filesystem, item.mark.filesystem_id).active:
+        out["status"] = RETIRED
+    return out
+
+
+def _shown_by_scans(session: Session, item: CleanupItem) -> dict:
     stats = session.scalars(select(MarkedFolderStat).where(MarkedFolderStat.mark_id == item.mark_id,
                                                            MarkedFolderStat.taken_at > _added_scan(session, item))
                             .order_by(MarkedFolderStat.taken_at)).all()
@@ -277,8 +286,8 @@ def monthly(session: Session, fs: Filesystem, lab: Lab, size: int, day: date) ->
 
 
 def rate(session: Session, fs: Filesystem, lab: Lab, day: date):
-    """`monthly` for any size, with the price and free tier looked up once."""
-    price = costs.price_on(session, fs, day)
+    """`monthly` for any size, with the price and free tier looked up once. A retired filesystem costs nothing."""
+    price = costs.price_on(session, fs, day) if fs.active else None
     if price is None:
         return lambda size: None
     free, per_byte = costs.free_on(session, fs, lab, day), Fraction(price.micros, 10**6 * costs.UNITS[price.unit])
@@ -331,7 +340,7 @@ def savings(session: Session, lab: Lab, items: list[CleanupItem], *, day: date |
     estimated = False
     for i in counted:
         # A folder done frees nothing more (compressing what compression made is not asked of it).
-        b, est = (0, False) if progress(session, i)["status"] == DONE else freed(session, i)
+        b, est = (0, False) if progress(session, i)["status"] in (DONE, RETIRED) else freed(session, i)
         estimated |= est
         out_of[i.mark.filesystem_id] += b
         if i.action == "move" and i.target_filesystem_id:
@@ -341,7 +350,7 @@ def savings(session: Session, lab: Lab, items: list[CleanupItem], *, day: date |
         alone = None if here is None else -here - (there or 0)
         per_item[i.id] = {"freed": b, "estimate": est, "saves": str(money(alone, currency)) if alone is not None else None}
     rows, total = [], Fraction(0)
-    for fs_id in sorted(set(out_of) | set(into), key=lambda k: fss[k].name):
+    for fs_id in sorted((k for k in set(out_of) | set(into) if fss[k].active), key=lambda k: fss[k].name):
         now = monthly(session, fss[fs_id], lab, size_on(fs_id), day)
         after = monthly(session, fss[fs_id], lab, max(0, size_on(fs_id) - out_of[fs_id] + into[fs_id]), day)
         if now is not None:
@@ -389,7 +398,7 @@ def here(session: Session, ident: Identity, fs: Filesystem, path: str) -> dict:
     plan so far."""
     lab = owner_of(session, fs, path)
     top = top_folder(fs, path)
-    if lab is None or top is None or not ident.can_view_folder(fs.id, top):
+    if lab is None or top is None or not fs.active or not ident.can_view_folder(fs.id, top):
         return {"plannable": False, "lab": None}
     items = lab_items(session, lab)
     mine = next((i for i in items if i.mark.filesystem_id == fs.id and i.mark.path == path), None)
@@ -411,12 +420,15 @@ WORKFLOW = {"nextflow": "Nextflow work folder", "snakemake": "Snakemake working 
             "cromwell": "Cromwell executions", "conda": "Conda package cache", "containers": "Container image cache"}
 
 
+WORTHWHILE = 10**9  # bytes: a folder that would free less is not worth anyone's look
+
+
 def suggestions(session: Session, lab: Lab, *, limit: int = 10) -> list[dict]:
     """Folders of the lab worth adding to its plan, each with what it would free and save a month on its own:
     workflow working folders and package caches (made again by running the workflow), the largest cold folders
     (to move to cheaper storage), and the folders with the most uncompressed sequencing data (to compress). Folders
-    already planned, or inside one, are left out; a folder suggested twice is suggested for the larger saving, and
-    one inside another suggested folder is left to it."""
+    already planned, or inside one, are left out, and those that would free less than a gigabyte; a folder suggested
+    twice is suggested for the larger saving, and one inside another suggested folder is left to it."""
     from .snapshots import cold_bucket, indexes, latest_snapshot
     from .tags import protection
 
@@ -439,7 +451,7 @@ def suggestions(session: Session, lab: Lab, *, limit: int = 10) -> list[dict]:
         def offer(kind: str, row_path: str, what: str, size_: int, frees: int, action: str, *, fs=fs, size=size,
                   cost=cost) -> None:
             key = (fs.id, row_path)
-            if key in planned or _outermost(items, fs.id, row_path) or frees <= 0 or protection(session, fs, row_path):
+            if key in planned or _outermost(items, fs.id, row_path) or frees < WORTHWHILE or protection(session, fs, row_path):
                 return
             now = cost(size)
             saves = None if now is None else now - cost(max(0, size - frees))
@@ -486,7 +498,7 @@ def overview(session: Session) -> dict:
                 by_fs.setdefault(i["fs"], {"fs": i["fs"], "fs_name": i["fs_name"], "to_free": 0, "moved_in": 0})
                 by_fs[i["fs"]]["freed"] = by_fs[i["fs"]].get("freed", 0) + i["progress"]["freed"]
     largest = sorted((dict(i, lab_name=p["lab"]["name"]) for p in plans_ for i in p["items"]
-                      if i["inside"] is None and i["progress"]["status"] != DONE),
+                      if i["inside"] is None and i["progress"]["status"] not in (DONE, RETIRED)),
                      key=lambda i: -(i["saving"]["freed"] if i["saving"] else 0))[:20]
     zero = Decimal(0)
     return {"currency": get_settings().currency, "labs": plans_, "largest": largest,

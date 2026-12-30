@@ -151,6 +151,11 @@ def end_sessions(session: Session, user: User, keep: str | None = None) -> int:
     return session.execute(q).rowcount or 0
 
 
+def forget_ended(session: Session) -> int:
+    """Delete the sessions that have ended, with the addresses they came from (main.tidy)."""
+    return session.execute(delete(LoginSession).where(LoginSession.expires_at <= utcnow())).rowcount or 0
+
+
 def end_session(session: Session, token: str | None) -> LoginSession | None:
     s = session.scalar(select(LoginSession).where(LoginSession.token_hash == _digest(token or "")))
     if s is not None:

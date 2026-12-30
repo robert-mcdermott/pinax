@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from .. import capacity, explore
 from ..auth import Identity, require_sees_all
 from ..db import get_session
+from ..filesystems import retired_days
 from ..index import Stats
 from ..models import AuditEvent, Filesystem, Heartbeat, Snapshot
 from ..serialize import fs_json, iso
@@ -107,4 +108,5 @@ def ingest_status(_: Identity = Depends(require_sees_all), session: Session = De
 
 @router.get("/filesystems")
 def filesystems(_: Identity = Depends(require_sees_all), session: Session = Depends(get_session)):
-    return [fs_json(f) for f in session.scalars(select(Filesystem).order_by(Filesystem.name))]
+    days = retired_days(session)
+    return [fs_json(f, days.get(f.id)) for f in session.scalars(select(Filesystem).order_by(Filesystem.name))]

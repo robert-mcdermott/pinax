@@ -13,7 +13,8 @@ of the month:
 A folder a scan could not read is charged at the size last known of it (unread.py), until a scan reads it again, and
 each line says how much of it is that (`unread`).
 
-Before a filesystem's first scan there is nothing to charge, and before its first price, no price. Folders no lab
+Before a filesystem's first scan there is nothing to charge, and before its first price, no price. Nor is anything
+charged for one from the day it is retired (filesystems.py), until the day it is brought back, if it is. Folders no lab
 owns, and the files directly in the root, are charged to no one (unbilled). The month in progress is an estimate:
 the latest scan holds until the month's end, at the prices and free tiers scheduled. Everything is worked out
 exactly (as fractions) and rounded to the currency's minor unit only at the end, line by line, so a statement adds
@@ -39,6 +40,7 @@ from sqlalchemy.orm import Session
 from .config import get_settings
 from .costs import UNITS, CostError, _audit, month_name, price_text, shown
 from .db import utcnow
+from .filesystems import Retired
 from .forecast import HORIZON, MONTH_DAYS, WINDOW_DAYS, Z, fit
 from .models import ClosedMonth, Filesystem, FolderStat, FreeTier, Lab, LabFolder, Price, Snapshot, SnapshotStatus, User
 from .ownership import Owners
@@ -155,6 +157,16 @@ class _FreeTiers:
         return {t for s in [*self.kinds.values(), *self.own.values()] for t in s.starts}
 
 
+def _in_use(session: Session, start: datetime, end: datetime) -> list[Filesystem]:
+    """The filesystems in use for any part of [start, end), by name: those of today, and those retired since."""
+    out = []
+    for fs in session.scalars(select(Filesystem).order_by(Filesystem.name)):
+        retired = Retired(session, fs.id)
+        if (fs.active or retired.spans) and not retired.throughout(start, end):
+            out.append(fs)
+    return out
+
+
 def filesystem_lines(session: Session, fs: Filesystem, start: datetime, end: datetime, labs: dict[int, Lab],
                      only: set[int] | None = None) -> tuple[dict[int, Line], Line, list[dict]]:
     """Each lab's line on `fs` for [start, end), the unbilled line (lab None), and the prices that applied. With
@@ -178,16 +190,18 @@ def filesystem_lines(session: Session, fs: Filesystem, start: datetime, end: dat
     prices = _Schedule([(p.starts, p) for p in price_rows])
     per_byte = {p.id: Fraction(p.micros, 10**6 * UNITS[p.unit]) for p in price_rows}  # per month
     tiers = _FreeTiers(session.scalars(select(FreeTier).where(FreeTier.filesystem_id == fs.id)).all())
+    retired = Retired(session, fs.id)
 
-    cuts = {start, end} | {t for t in [*scan_times, *owners.changes(), *prices.starts, *tiers.starts()] if start < t < end}
+    cuts = {start, end} | {t for t in [*scan_times, *owners.changes(), *prices.starts, *tiers.starts(), *retired.changes()]
+                           if start < t < end}
     cuts = sorted(cuts)
     month = (end - start) // US
     lines: dict[int, Line] = defaultdict(Line)
     unbilled = Line()
     for a, b in pairwise(cuts):
         i = bisect_right(scan_times, a) - 1
-        if i < 0:
-            continue  # before the filesystem's first scan
+        if i < 0 or retired.at(a):
+            continue  # before the filesystem's first scan, or out of use
         span = (b - a) // US
         price = prices.at(a)
         held: dict[int, int] = defaultdict(int)
@@ -221,7 +235,7 @@ def filesystem_lines(session: Session, fs: Filesystem, start: datetime, end: dat
     for p, nxt in pairwise([*ordered, None]):
         p_start = datetime.combine(p.starts, time.min)
         p_end = datetime.combine(nxt.starts, time.min) if nxt else end
-        if p_start < end and p_end > start:
+        if p_start < end and p_end > start and not retired.throughout(max(p_start, start), min(p_end, end)):
             applied.append({"price": price_text(p.micros), "unit": p.unit, "from": max(p_start, start).date().isoformat(),
                             "to": min(p_end, end).date().isoformat()})
     return dict(lines), unbilled, applied
@@ -244,8 +258,8 @@ def _period_json(p: Period, currency: str) -> dict:
             "charge": str(money(p.charge, currency))}
 
 
-def _line_json(line: Line, fs: Filesystem, prices: list[dict], currency: str) -> dict:
-    return {"fs": fs.slug, "fs_name": fs.name, "size": _bytes(line.size), "billable": _bytes(line.billable),
+def _line_json(line: Line, fs: Filesystem, prices: list[dict], currency: str, retired: date | None) -> dict:
+    return {"fs": fs.slug, "fs_name": fs.name, "retired": retired.isoformat() if retired else None, "size": _bytes(line.size), "billable": _bytes(line.billable),
             "unread": _bytes(line.unread), "free": sorted(line.free),
             "charge": str(money(line.charge, currency)), "unpriced": line.unpriced > 0, "prices": prices,
             "periods": [_period_json(p, currency) for p in line.periods],
@@ -269,11 +283,12 @@ def monthly_charges(session: Session, month: str, *, now: datetime | None = None
     zero = money(Fraction(0), currency)
     totals: dict[int, Decimal] = defaultdict(lambda: zero)
     unbilled, by_fs = [], []
-    for fs in session.scalars(select(Filesystem).where(Filesystem.active.is_(True)).order_by(Filesystem.name)):
+    for fs in _in_use(session, start, end):
         lines, nobody, prices = filesystem_lines(session, fs, start, end, labs, labs_only)
+        retired = Retired(session, fs.id).within(start, end)
         fs_total, held, billable, unread = zero, Fraction(0), Fraction(0), Fraction(0)
         for lab_id, line in lines.items():
-            j = _line_json(line, fs, prices, currency)
+            j = _line_json(line, fs, prices, currency, retired)
             by_lab[lab_id].append(j)
             totals[lab_id] += Decimal(j["charge"])
             fs_total += Decimal(j["charge"])
@@ -282,8 +297,9 @@ def monthly_charges(session: Session, month: str, *, now: datetime | None = None
             unread += line.unread
         if labs_only is None:
             if nobody.size:
-                unbilled.append(_line_json(nobody, fs, prices, currency))
-            by_fs.append({"fs": fs.slug, "fs_name": fs.name, "charge": str(fs_total), "prices": prices,
+                unbilled.append(_line_json(nobody, fs, prices, currency, retired))
+            by_fs.append({"fs": fs.slug, "fs_name": fs.name, "retired": retired.isoformat() if retired else None,
+                          "charge": str(fs_total), "prices": prices,
                           "size": _bytes(held), "billable": _bytes(billable), "unbilled": _bytes(nobody.size),
                           "unread": _bytes(unread),
                           "unpriced": any(line.unpriced for line in lines.values())})
@@ -557,14 +573,16 @@ def split_by_tag(session: Session, lab: Lab, month: str, tag_id: int, *, now: da
                                        (MarkedFolderStat.bytes + MarkedFolderStat.unread_bytes).label("bytes"))
                                 .where(MarkedFolderStat.mark_id.in_(list(marks)), MarkedFolderStat.taken_at < end)
                                 .order_by(MarkedFolderStat.taken_at)).all()
-        times = sorted({s.taken_at for s in stats})
-        cuts = sorted({start, end} | {t for t in times if start < t < end})
+        retired = Retired(session, fs.id)
+        cuts = sorted({start, end} | {t for t in [*(s.taken_at for s in stats), *retired.changes()] if start < t < end})
         sums: dict[int, int] = defaultdict(int)  # byte-microseconds each tagged folder holds of its own
         i, latest = 0, {}
         for a, b in pairwise(cuts):
             while i < len(stats) and stats[i].taken_at <= a:
                 latest[stats[i].mark_id] = stats[i].bytes if stats[i].present else 0
                 i += 1
+            if retired.at(a):
+                continue
             own = dict(latest)
             for mid, up in parent.items():
                 if up is not None and mid in latest and up in own:
