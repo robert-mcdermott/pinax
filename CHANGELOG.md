@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.15.0 (2026-12-29)
 
 Filesystems can be retired, and smaller faults from the review before the pilot are fixed, each reproduced first: a
 file with an impossible date that kept a whole scan from loading, search results that outlived access to the folders
-searched and their own last day, and downloads that a spreadsheet could run or that came in half.
+searched and their own last day, and downloads that a spreadsheet could run or that came in half. A site where people
+search in the background should upgrade soon: until then, someone who loses access to a lab can still open the results
+of their earlier searches of it.
 
 Upgrading from 0.14.1: back the catalog up ([Backups](docs/DEPLOYMENT.md#backups)), install the new version, and
 restart Pinax ([Upgrading](docs/DEPLOYMENT.md#upgrading)). There is no new setting, and nothing to rebuild.
@@ -24,6 +26,10 @@ restart Pinax ([Upgrading](docs/DEPLOYMENT.md#upgrading)). There is no new setti
   one off in the catalog took it out of past bills. It leaves the home pages, reports, plans, metrics, and alerts, its
   old scans still open for whoever could open them, and scans of it are no longer loaded.
   `pinax filesystem restore SLUG [--from DAY]` brings it back, without charging for the days between.
+
+### Changed
+
+- **The roadmap.** This release is wave 15; the production pilot becomes wave 16, and hardening wave 17 (1.0.0).
 
 ### Fixed
 
