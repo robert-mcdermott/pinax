@@ -101,7 +101,7 @@
 <figure><div class="shot"><img class="shot-light" src="../assets/img/tokens-light.webp" width="2000" height="1250" loading="lazy" alt="API tokens" /><img class="shot-dark" src="../assets/img/tokens-dark.webp" width="2000" height="1250" loading="lazy" alt="API tokens" /></div><figcaption>Priya Natarajan's tokens: one of her own, reading only, used an hour ago; the service tokens follow.</figcaption></figure>
 <p>A script sends the token in an <code>Authorization</code> header to Pinax's API under <code>/script/api/</code>, which works however your site signs people in (behind single sign-on, only a token gets through there). Every page's data has an address under <code>/api/</code>, listed in the API's reference at <code>/api/docs</code>; put <code>/script</code> in front of it. For example, what your labs are charged this month:</p>
 <div class="code"><pre><code class="language-bash">curl -H &quot;Authorization: Bearer $PINAX_TOKEN&quot; &quot;https://pinax.example.org/script/api/charges&quot;</code></pre></div>
-<p>And a script that downloads last month's chargeback statement, the CSV that <em>Chargeback</em> downloads, for someone with the finance or auditor role, or for a service token that reads as finance (<a href="people.html#api-tokens">Service tokens</a>). It uses only Python's standard library:</p>
+<p>And a script that downloads last month's chargeback statement, the CSV that <em>Chargeback</em> downloads, for someone with the finance or auditor role, or for a service token that reads as finance (<a href="people.html#api-tokens">Service tokens</a>). Run it once the month is closed: until then the statement's <code>status</code> column is <code>open</code>, not <code>final</code>, and its charges may still change. It uses only Python's standard library:</p>
 <div class="code"><pre><code class="language-python">#!/usr/bin/env python3
 &quot;&quot;&quot;Download last month's chargeback statement from Pinax: pinax-charges-YYYY-MM.csv.&quot;&quot;&quot;
 import datetime
@@ -113,7 +113,7 @@ import urllib.request
 PINAX = os.environ.get(&quot;PINAX_URL&quot;, &quot;https://pinax.example.org&quot;)
 TOKEN = os.environ[&quot;PINAX_TOKEN&quot;]  # from the environment or a secrets store, never in the script
 
-month = (datetime.date.today().replace(day=1) - datetime.timedelta(days=1)).strftime(&quot;%Y-%m&quot;)  # over, so final
+month = (datetime.date.today().replace(day=1) - datetime.timedelta(days=1)).strftime(&quot;%Y-%m&quot;)
 request = urllib.request.Request(f&quot;{PINAX}/script/api/admin/costs/charges?month={month}&amp;fmt=csv&quot;,
                                  headers={&quot;Authorization&quot;: f&quot;Bearer {TOKEN}&quot;})
 try:
@@ -172,7 +172,7 @@ print(f&quot;Saved pinax-charges-{month}.csv&quot;)</code></pre></div>
           </ul>
         </div>
       </div>
-      <div class="footer-bottom">Pinax 0.14.0 · Apache License 2.0 · The screenshots are of the demo, whose labs, people, and data are fictional.</div>
+      <div class="footer-bottom">Pinax 0.14.1 · Apache License 2.0 · The screenshots are of the demo, whose labs, people, and data are fictional.</div>
     </div>
   </footer>
 </body>

@@ -120,7 +120,7 @@
 <div class="code"><pre><code class="language-bash">sudo install -d -o pinax -g pinax -m 0750 /var/lib/pinax /var/lib/pinax/scans</code></pre></div>
 <h3 id="2-pinax-and-fs-inventory">2. Pinax and fs-inventory</h3>
 <div class="code"><pre><code class="language-bash">sudo git clone https://github.com/robert-mcdermott/pinax.git /opt/pinax</code></pre></div>
-<div class="code"><pre><code class="language-bash">cd /opt/pinax &amp;&amp; sudo git checkout v0.14.0 &amp;&amp; sudo env UV_PYTHON_INSTALL_DIR=/opt/pinax/.python uv sync --frozen --no-dev</code></pre></div>
+<div class="code"><pre><code class="language-bash">cd /opt/pinax &amp;&amp; sudo git checkout v0.14.1 &amp;&amp; sudo env UV_PYTHON_INSTALL_DIR=/opt/pinax/.python uv sync --frozen --no-dev</code></pre></div>
 <div class="code"><pre><code class="language-bash">sudo /opt/pinax/scripts/install-fs-inventory.sh</code></pre></div>
 <p><code>uv sync</code> makes <code>/opt/pinax/.venv</code>, with the locked dependencies only; <code>UV_PYTHON_INSTALL_DIR</code> keeps the Python it installs (if the system has no 3.13) out of root's home, where the <code>pinax</code> user could not run it. The installer puts the pinned fs-inventory release in <code>/opt/pinax/bin/</code>, after checking its SHA-256 and version.</p>
 <h3 id="3-settings">3. Settings</h3>
@@ -209,7 +209,7 @@
           </ul>
         </div>
       </div>
-      <div class="footer-bottom">Pinax 0.14.0 · Apache License 2.0 · The screenshots are of the demo, whose labs, people, and data are fictional.</div>
+      <div class="footer-bottom">Pinax 0.14.1 · Apache License 2.0 · The screenshots are of the demo, whose labs, people, and data are fictional.</div>
     </div>
   </footer>
 </body>

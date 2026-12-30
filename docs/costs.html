@@ -99,11 +99,12 @@
 <p>What each filesystem's storage costs a month, in <code>PINAX_CURRENCY</code>, and how much is free. Administrators set them; auditors and finance read them:</p>
 <ul><li><strong>Price per month</strong>: <em>From</em>, <em>Price</em>, and <em>Per</em> (TB, TiB, GB, or GiB) adds a price from a day on, until the next. Earlier prices are kept, so past months keep what they had.</li><li><strong>Free tier</strong>: an amount free for <em>Every lab</em>, for <em>Every department</em>, or for one lab as an <strong>exception</strong> (its own allocation, from a grant say), from a day on. <em>End a lab's own</em> ends an exception, so the default applies again.</li></ul>
 <figure><div class="shot"><img class="shot-light" src="../assets/img/costs-light.webp" width="2000" height="1250" loading="lazy" alt="Costs" /><img class="shot-dark" src="../assets/img/costs-dark.webp" width="2000" height="1250" loading="lazy" alt="Costs" /></div><figcaption>Costs: Fast's price fell on the 16th; every lab has a terabyte free, departments none, and the Lindqvist Lab its own 5 TB.</figcaption></figure>
-<p>Charges are for the files' size. A change that reaches back before this month changes past months' charges; every change is audited (<a href="statements.html#charges-and-statements">Charges and statements</a>).</p>
+<p>Charges are for the files' size. A change that reaches back before this month changes the charges of past months that are not closed, and is refused if it reaches one that is (<a href="#chargeback">Chargeback</a>); every change is audited (<a href="statements.html#charges-and-statements">Charges and statements</a>).</p>
 <h2 id="chargeback">Chargeback</h2>
 <p>Finance's home page, and for administrators and auditors: every lab's and department's charge for a month, most first, the totals by filesystem, and the storage no one owns (<em>Unbilled</em>), with <strong>Download CSV</strong>, the statement for finance. <em>The next 12 months</em> adds up what every lab will pay at its trend.</p>
 <figure><div class="shot"><img class="shot-light" src="../assets/img/chargeback-light.webp" width="2000" height="1250" loading="lazy" alt="Chargeback" /><img class="shot-dark" src="../assets/img/chargeback-dark.webp" width="2000" height="1250" loading="lazy" alt="Chargeback" /></div><figcaption>Chargeback for last month: every lab's charge, the totals by filesystem, and the unbilled storage.</figcaption></figure>
-<p>This month's figures are estimates until the month ends; send statements for months that are over.</p>
+<p>This month's figures are estimates until the month ends. When it is over and its scans are all ingested, a storage administrator closes it with <strong>Close month</strong>: its charges are then final, for labs and for finance, and stay as they were whatever changes later. Send statements for months that are closed; the statement's <code>status</code> says so. <strong>Reopen month</strong> takes a close back, to correct a mistake. Both are in the <a href="tags-admin.html#the-audit-log">audit log</a>.</p>
+<p>If scans could not read some of the labs' folders, the page says how much is charged at the size last known. Give the scanning account access to them (<a href="scans.html#storage-health">Storage health</a> lists them) before closing the month.</p>
 
       <nav class="doc-pager" aria-label="Pages">
         <a class="prev" href="capacity.html"><span>Previous</span>Capacity</a>
@@ -152,7 +153,7 @@
           </ul>
         </div>
       </div>
-      <div class="footer-bottom">Pinax 0.14.0 · Apache License 2.0 · The screenshots are of the demo, whose labs, people, and data are fictional.</div>
+      <div class="footer-bottom">Pinax 0.14.1 · Apache License 2.0 · The screenshots are of the demo, whose labs, people, and data are fictional.</div>
     </div>
   </footer>
 </body>
