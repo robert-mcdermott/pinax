@@ -176,7 +176,10 @@ match, as a table and a CSV, for a week.
 Where your site charges for storage, *Storage charges* shows what each of your labs pays each month, by filesystem
 and folder, and how each charge is worked out: the average size of the lab's folders over the month, less its free
 tier, at the filesystem's price. A month in which the price or the free tier changed is worked out in parts. This
-month's charge is an estimate to the month's end. *Month* picks another month; *Past months* lists them all.
+month's charge is an estimate to the month's end, and a past month's may still change until your storage
+administrators close it; then it is final. *Month* picks another month; *Past months* lists them all, with those not
+closed yet marked. If a scan could not read some of the lab's folders, they are charged at the size last known, and
+the page says so.
 
 ![Storage charges for a lab's month](images/charges-light.webp "Last month for the Lindqvist Lab: the price fell on the 16th and the lab's own 5 TB free tier began on the 10th, so the month is worked out in three parts.")
 
@@ -274,7 +277,8 @@ curl -H "Authorization: Bearer $PINAX_TOKEN" "https://pinax.example.org/script/a
 
 And a script that downloads last month's chargeback statement, the CSV that *Chargeback* downloads, for someone
 with the finance or auditor role, or for a service token that reads as finance
-([Service tokens](ADMINISTRATION.md#api-tokens)). It uses only Python's standard library:
+([Service tokens](ADMINISTRATION.md#api-tokens)). Run it once the month is closed: until then the statement's
+`status` column is `open`, not `final`, and its charges may still change. It uses only Python's standard library:
 
 ```python
 #!/usr/bin/env python3
@@ -288,7 +292,7 @@ import urllib.request
 PINAX = os.environ.get("PINAX_URL", "https://pinax.example.org")
 TOKEN = os.environ["PINAX_TOKEN"]  # from the environment or a secrets store, never in the script
 
-month = (datetime.date.today().replace(day=1) - datetime.timedelta(days=1)).strftime("%Y-%m")  # over, so final
+month = (datetime.date.today().replace(day=1) - datetime.timedelta(days=1)).strftime("%Y-%m")
 request = urllib.request.Request(f"{PINAX}/script/api/admin/costs/charges?month={month}&fmt=csv",
                                  headers={"Authorization": f"Bearer {TOKEN}"})
 try:

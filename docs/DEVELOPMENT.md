@@ -188,6 +188,7 @@ them, the person's home), and `lab` to limit home to one lab:
 | `GET /api/tags/filters`, `/api/tags/collection?want=ID[:value]` (repeated) | The tags a person can look for, with their values; the folders that have every wanted tag, with totals, history, and forecast |
 | `GET`, `POST /api/views`; `PUT`, `DELETE /api/views/{id}` | A person's views and those shared with their labs; saving, renaming, sharing, deleting |
 | `GET /api/admin/costs`, `/api/admin/costs/charges?month=&fmt=csv`, `/api/admin/costs/ahead` | Prices and free tiers; every lab's charges for a month, or its CSV statement; every lab's next twelve months, added up (for administrators, auditors, and finance) |
+| `POST`, `DELETE /api/admin/costs/closed/{month}` | Closing a month that is over, so that its charges are final, and reopening it |
 | `GET /api/admin/capacity`, `POST /api/admin/capacity/{fs}`, `DELETE /api/admin/capacity/{fs}/{id}` | Each filesystem's capacity, its schedule, and when it fills; setting and removing a capacity from a day on |
 | `GET`, `POST /api/tokens`, `DELETE /api/tokens/{id}`; `GET`, `POST /api/admin/tokens` | A person's API tokens, making one (its secret is in this answer only), revoking one; everyone's, and making a service token |
 | `GET /api/admin/audit?person=&action=&lab=&fs=&path=&since=&until=&offset=&limit=&fmt=csv` | A page of audit events, newest first, with the total and what to filter by; every one that matches as CSV |

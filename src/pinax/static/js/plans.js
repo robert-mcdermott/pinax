@@ -195,6 +195,8 @@ function planCard(p) {
           ${i.inside ? html`<div class="sub">Inside another planned folder: counted with it</div>` : ""}
           ${i.note ? html`<div class="sub">${i.note}</div>` : ""}
           ${i.progress.status === "partly done" ? html`<div class="sub"><span class="chip chip-queued">partly done</span> ${progressText(i)}</div>` : ""}
+          ${i.unread ? html`<div class="sub">${icon("alert")} ${i.unread === "all" ? `The latest scan could not read it: its size is as of ${date(i.now.taken_at)}`
+            : "The latest scan could not read all of it: the rest is counted at the size last known"}</div>` : ""}
           ${i.protected ? html`<div class="alert alert-warn" style="margin-top:8px">${icon("shield")}<div>Protected since it was planned: ${i.protected.why.replace(", so it cannot go in a cleanup plan", "")}. Take it out of the plan, or ask for the tag to be taken off.</div></div>` : ""}
           ${i.mark.status === "moved" ? html`<div class="alert alert-info" style="margin-top:8px">${icon("info")}<div>
             Not at its path in the latest scan; a folder with its inode is at <b>${displayPath(i.fs, i.mark.moved_to)}</b>. If it moved there, nothing was freed.

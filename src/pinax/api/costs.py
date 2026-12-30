@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Costs: each filesystem's prices and free tiers, for administrators, from a day on, every change audited; and
-what each lab or department is charged, for its members (and administrators)."""
+"""Costs: each filesystem's prices and free tiers, for administrators, from a day on, every change audited; what
+each lab or department is charged, for its members (and administrators); and closing a month, after which its charges
+are final."""
 
 import csv
 import io
@@ -112,8 +113,8 @@ def remove_free_tier(fs: str, tier_id: int, identity: Identity = Depends(require
 def monthly_charges(month: str | None = None, fmt: str = "json", _: Identity = Depends(require_sees_charges),
                     session: Session = Depends(get_session)):
     """Every lab's and department's charges for a month (YYYY-MM; this month by default, estimated to its end), by
-    filesystem, with the storage no one owns, and the months there are scans for. fmt=csv downloads the month's
-    statement."""
+    filesystem, with the storage no one owns, and the months there are scans for. A closed month's are as they were
+    when it was closed. fmt=csv downloads the month's statement."""
     month = month or utcnow().strftime("%Y-%m")
     try:
         out = charges.monthly_charges(session, month)
@@ -124,10 +125,40 @@ def monthly_charges(month: str | None = None, fmt: str = "json", _: Identity = D
         w = csv.writer(buf)
         w.writerow(charges.STATEMENT_COLUMNS)
         w.writerows(charges.statement_rows(out))
-        name = f"pinax-charges-{month}{'-estimate' if out['estimated'] else ''}.csv"
+        name = f"pinax-charges-{out['month']}{'' if out['status'] == charges.FINAL else '-' + out['status']}.csv"
         return Response(buf.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
     return {**out, "months": charges.months(session)}
+
+
+def _change_month(session: Session, change) -> None:
+    try:
+        change()
+    except costs.CostError as e:
+        session.rollback()
+        raise HTTPException(e.status, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    session.commit()
+
+
+def _month_status(session: Session, month: str) -> dict:
+    out = charges.monthly_charges(session, month, labs_only=set())
+    return {k: out[k] for k in ("month", "status", "closed_at", "closed_by")}
+
+
+@admin.post("/closed/{month}")
+def close_month(month: str, identity: Identity = Depends(require_admin), session: Session = Depends(get_session)):
+    """Close a month that is over: its charges and statement are kept as they are now, and are final."""
+    _change_month(session, lambda: charges.close_month(session, identity.user, month))
+    return _month_status(session, month)
+
+
+@admin.delete("/closed/{month}")
+def reopen_month(month: str, identity: Identity = Depends(require_admin), session: Session = Depends(get_session)):
+    """Reopen a closed month: its charges are worked out again, and may change until it is closed again."""
+    _change_month(session, lambda: charges.reopen_month(session, identity.user, month))
+    return _month_status(session, month)
 
 
 @admin.get("/ahead")

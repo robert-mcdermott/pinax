@@ -166,10 +166,45 @@ def test_open_indexes_share_the_query_memory(tmp_path, scan, monkeypatch):
         assert limit(first) == "953.6 MiB"  # 1GB, as DuckDB shows it
         second = cache.get(snaps[1])
         assert limit(first) == limit(second) == "476.8 MiB"
-        third = cache.get(snaps[2])  # the first is closed: still two open
-        assert limit(second) == limit(third) == "476.8 MiB"
+        third = cache.get(snaps[2])  # over its size, but the first is still in use here: three open
+        assert len(cache) == 3 and limit(first) == limit(second) == limit(third) == "317.8 MiB"
+        del first  # no longer in use, so it closes, and the next use of the cache shares its part out
+        assert cache.get(snaps[2]) is third
+        assert len(cache) == 2 and limit(second) == limit(third) == "476.8 MiB"
         cache.drop(2)
         assert limit(third) == "953.6 MiB"
     finally:
         cache.clear()
         config.get_settings.cache_clear()
+
+
+def test_an_index_in_use_is_not_closed_for_another(tmp_path, scan):
+    """A request may need more indexes than stay open (an administrator's home has one for each filesystem), and
+    others open theirs meanwhile: an index is closed only once nothing uses it."""
+    import shutil
+    from types import SimpleNamespace
+
+    from pinax.snapshots import IndexCache
+
+    build_index(scan, tmp_path / "i1", progress=lambda m: None)
+    for n in (2, 3, 4):
+        shutil.copytree(tmp_path / "i1", tmp_path / f"i{n}")
+    snaps = [SimpleNamespace(id=n, index_dir=str(tmp_path / f"i{n}")) for n in (1, 2, 3, 4)]
+    cache = IndexCache(size=2)
+    try:
+        held = [cache.get(s) for s in snaps]
+        assert [i.node(ROOT)["files"] for i in held] == [len(FILES)] * 4
+        assert cache.get(snaps[0]) is held[0]  # used again while it is still open, not opened twice
+        assert len(cache) == 4
+        first = held[0]
+        del held
+        assert len(cache) == 2 and first.node(ROOT)["files"] == len(FILES)
+        # A rebuilt index is a new file: the old one is closed, even in use, since its files are gone.
+        cache.get(snaps[1]), cache.get(snaps[2])
+        shutil.rmtree(tmp_path / "i1")
+        shutil.copytree(tmp_path / "i2", tmp_path / "i1")
+        again = cache.get(snaps[0])
+        assert again is not first and again.node(ROOT)["files"] == len(FILES)
+    finally:
+        cache.clear()
+    assert len(cache) == 0

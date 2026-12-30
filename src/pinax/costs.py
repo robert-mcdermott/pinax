@@ -6,18 +6,19 @@ so past months keep what they had. A filesystem has no price until its first (it
 Free tiers are storage: one for every lab and one for every department (none is allowed), and exceptions for
 particular labs, which take the place of their kind's tier from their day on, until they end. Amounts are given
 in GB, GiB, TB, or TiB and kept as given, so they show as entered; prices are kept in millionths of the currency,
-so money is exact. Every change is audited with what it changed. Monthly charges come from these (wave 5, slice 2).
+so money is exact. Every change is audited with what it changed. Monthly charges come from these (wave 5, slice 2);
+one that would apply in a month whose charges are closed (charges.close_month) is refused.
 """
 
 import getpass
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .models import AuditEvent, Filesystem, FreeTier, Lab, LabKind, Price, User
+from .models import AuditEvent, ClosedMonth, Filesystem, FreeTier, Lab, LabKind, Price, User
 
 UNITS = {"GB": 10**9, "GiB": 2**30, "TB": 10**12, "TiB": 2**40}
 MICRO = Decimal(1_000_000)
@@ -116,6 +117,22 @@ def free_on(session: Session, fs: Filesystem, lab: Lab, day: date) -> int:
 
 # ---------- Changing them ----------
 
+def month_name(month: str) -> str:
+    return f"{date.fromisoformat(month + '-01'):%B %Y}"
+
+
+def _not_closed(session: Session, fs: Filesystem, starts: date, until: date | None) -> None:
+    """Refuse a change to what applies on `fs` from `starts` until `until` (for good, if None) if a month closed with
+    storage there is in it: its charges stay as they were, so the schedule would no longer say where they came from."""
+    q = select(ClosedMonth).where(ClosedMonth.month >= f"{starts:%Y-%m}").order_by(ClosedMonth.month.desc())
+    if until is not None:
+        q = q.where(ClosedMonth.month <= f"{until - timedelta(days=1):%Y-%m}")
+    for closed in session.scalars(q):
+        if any(f["fs"] == fs.slug and f["size"] for f in closed.charges["by_filesystem"]):
+            raise CostError(f"{month_name(closed.month)} is closed, so what applied on {fs.name} in it cannot change: "
+                            "choose a day after it, or reopen the month on Chargeback first", 409)
+
+
 def _audit(session: Session, actor: User | None, action: str, summary: str, detail: dict) -> None:
     source = {"source": "app"} if actor is not None else {"source": "cli", "by": getpass.getuser()}
     session.add(AuditEvent(actor_id=actor.id if actor else None, action=action, summary=summary,
@@ -131,11 +148,16 @@ def _starts(value) -> date:
         raise CostError(f"A day is written YYYY-MM-DD, not {value!r}") from None
 
 
+def _next_price(session: Session, fs: Filesystem, day: date) -> date | None:
+    return session.scalar(select(func.min(Price.starts)).where(Price.filesystem_id == fs.id, Price.starts > day))
+
+
 def add_price(session: Session, actor: User | None, fs: Filesystem, starts, amount, unit: str) -> Price:
     """A new price for `fs` from `starts` on (a past day changes the charges since then; a future one is scheduled)."""
     day, micros, unit = _starts(starts), price_micros(amount), _unit(unit)
     if session.scalar(select(Price).where(Price.filesystem_id == fs.id, Price.starts == day)):
         raise CostError(f"{fs.name} already has a price from {day}; remove it first", 409)
+    _not_closed(session, fs, day, _next_price(session, fs, day))
     before = price_on(session, fs, day)
     p = Price(filesystem_id=fs.id, starts=day, micros=micros, unit=unit)
     session.add(p)
@@ -149,12 +171,20 @@ def add_price(session: Session, actor: User | None, fs: Filesystem, starts, amou
 
 def remove_price(session: Session, actor: User | None, price: Price) -> None:
     fs = price.filesystem
+    _not_closed(session, fs, price.starts, _next_price(session, fs, price.starts))
     _audit(session, actor, "cost.price_removed",
            f"{fs.name}: removed the price of {price_text(price.micros)} per {price.unit} from {price.starts}",
            {"filesystem": fs.slug, "starts": price.starts.isoformat(), "price": price_text(price.micros),
             "unit": price.unit})
     session.delete(price)
     session.flush()
+
+
+def _next_tier(session: Session, fs: Filesystem, kind: str | None, lab_id: int | None, day: date) -> date | None:
+    """The day the next free tier for the same kind, or the same lab, takes over from one that starts on `day`."""
+    q = select(func.min(FreeTier.starts)).where(FreeTier.filesystem_id == fs.id, FreeTier.starts > day)
+    return session.scalar(q.where(FreeTier.lab_id == lab_id) if lab_id is not None
+                          else q.where(FreeTier.lab_id.is_(None), FreeTier.kind == kind))
 
 
 def set_free_tier(session: Session, actor: User | None, fs: Filesystem, starts, amount, unit: str, *,
@@ -174,6 +204,7 @@ def set_free_tier(session: Session, actor: User | None, fs: Filesystem, starts, 
     if session.scalar(same):
         raise CostError(f"There is already a free tier for {lab.name if lab else 'every ' + kind} on {fs.name} from "
                         f"{day}; remove it first", 409)
+    _not_closed(session, fs, day, _next_tier(session, fs, kind, lab.id if lab else None, day))
     t = FreeTier(filesystem_id=fs.id, kind=kind, lab_id=lab.id if lab else None, starts=day, bytes=bytes_, unit=unit)
     session.add(t)
     who = lab.name if lab else f"every {kind}"
@@ -187,6 +218,7 @@ def set_free_tier(session: Session, actor: User | None, fs: Filesystem, starts, 
 
 def remove_free_tier(session: Session, actor: User | None, tier: FreeTier) -> None:
     fs = tier.filesystem
+    _not_closed(session, fs, tier.starts, _next_tier(session, fs, tier.kind, tier.lab_id, tier.starts))
     who = tier.lab.name if tier.lab else f"every {tier.kind}"
     _audit(session, actor, "cost.free_tier_removed", f"{fs.name}: removed {who}'s free tier from {tier.starts}",
            {"filesystem": fs.slug, "starts": tier.starts.isoformat(), "kind": tier.kind,

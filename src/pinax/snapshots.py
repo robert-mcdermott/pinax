@@ -12,13 +12,14 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 import duckdb
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import marks
+from . import marks, unread
 from .capacity import record_storage, scan_storage
 from .categories import AGE_BUCKETS, bucket_edges, fingerprint
 from .categories import current as current_categories
@@ -58,6 +59,10 @@ class IndexCache:
     """Keeps recently used snapshot indexes open (each is a read-only DuckDB connection). An index rebuilt since
     it was opened (`pinax rebuild`, in another process) is a new file, and is opened again.
 
+    At most `size` stay open between requests. One request may need more (an administrator's home has an index for
+    each filesystem), and others open theirs meanwhile, so an index past that is let go of rather than closed: it
+    closes when the last request using it is done with it, and one asked for again before then is taken back.
+
     PINAX_QUERY_MEMORY_LIMIT is for all of them together: each open index is a DuckDB database with a memory limit
     of its own (what its queries use at once, and the blocks it keeps cached), so each gets an equal share, set
     again as indexes open and close. One index alone has all of it."""
@@ -65,7 +70,14 @@ class IndexCache:
     def __init__(self, size: int = 8):
         self.size = size
         self._items: OrderedDict[int, tuple[SnapshotIndex, tuple | None]] = OrderedDict()
+        # Let go of, but still in use: by snapshot and the file's stamp, until nothing else refers to them.
+        self._leaving: WeakValueDictionary[tuple[int, tuple | None], SnapshotIndex] = WeakValueDictionary()
+        self._shared = 0  # how many indexes the memory was last shared among
         self._lock = threading.Lock()
+
+    def __len__(self) -> int:
+        """How many are open, those only waiting for their last request included."""
+        return len(self._items) + len(self._leaving)
 
     def get(self, snap: Snapshot) -> SnapshotIndex:
         with self._lock:
@@ -73,38 +85,54 @@ class IndexCache:
             item = self._items.get(snap.id)
             if item is not None and item[1] == stamp:
                 self._items.move_to_end(snap.id)
+                if len(self) != self._shared:
+                    self._share()
                 return item[0]
-            if item is not None:
-                self._items.pop(snap.id)
-                item[0].close()
-            # Opened as everywhere else (DuckDB refuses a second connection to a file open in this process with other
-            # settings), then given its share.
-            s = get_settings()
-            idx = SnapshotIndex(Path(snap.index_dir), memory_limit=s.query_memory_limit, threads=s.query_threads)
+            idx = self._leaving.pop((snap.id, stamp), None)
+            if idx is None:
+                # An older file's index is closed even if it is in use: its files are gone, and DuckDB would give
+                # the same database again for the same path.
+                self._close(snap.id)
+                # Opened as everywhere else (DuckDB refuses a second connection to a file open in this process with
+                # other settings), then given its share.
+                s = get_settings()
+                idx = SnapshotIndex(Path(snap.index_dir), memory_limit=s.query_memory_limit, threads=s.query_threads)
             self._items[snap.id] = (idx, stamp)
             while len(self._items) > self.size:
-                _, (old, _) = self._items.popitem(last=False)
-                old.close()
+                old_id, (old, old_stamp) = self._items.popitem(last=False)
+                self._leaving[(old_id, old_stamp)] = old
+                del old  # the last reference, unless a request has one
             self._share()
             return idx
 
+    def _close(self, snapshot_id: int) -> bool:
+        item = self._items.pop(snapshot_id, None)
+        found = [item[0]] if item else []
+        leaving = [self._leaving.pop(k, None) for k in list(self._leaving.keys()) if k[0] == snapshot_id]
+        found += [idx for idx in leaving if idx is not None]  # one may close meanwhile, as its last request ends
+        for idx in found:
+            idx.close()
+        return bool(found)
+
     def _share(self) -> None:
-        share = _memory_share(len(self._items))
-        for idx, _ in self._items.values():
+        open_now = [idx for idx, _ in self._items.values()] + list(self._leaving.values())
+        self._shared = len(open_now)
+        share = _memory_share(len(open_now))
+        for idx in open_now:
             idx.set_memory_limit(share)
 
     def drop(self, snapshot_id: int) -> None:
         with self._lock:
-            item = self._items.pop(snapshot_id, None)
-            if item:
-                item[0].close()
+            if self._close(snapshot_id):
                 self._share()
 
     def clear(self) -> None:
         with self._lock:
-            for idx, _ in self._items.values():
+            for idx in [idx for idx, _ in self._items.values()] + list(self._leaving.values()):
                 idx.close()
             self._items.clear()
+            self._leaving.clear()
+            self._shared = 0
 
 
 def _memory_share(open_indexes: int) -> str:
@@ -376,6 +404,9 @@ def _record_folder_stats(session: Session, snap: Snapshot, index_dir: Path, sett
     try:
         session.query(FolderStat).filter(FolderStat.snapshot_id == snap.id).delete()
         cold_from = cold_bucket(settings)
+        missing = unread.find(session, snap, idx)
+        unread.record(session, snap, missing)
+        kept = unread.by_folder(missing)
         root = idx.node(idx.root)
         whole = Stats.from_row(root).json(idx.ref_day)
         # The filesystem's own totals, so its history needs one row per scan rather than one per folder.
@@ -396,12 +427,20 @@ def _record_folder_stats(session: Session, snap: Snapshot, index_dir: Path, sett
                 bytes=j["bytes"], alloc_bytes=j["alloc"], files=j["files"], dirs=j["dirs"],
                 cold_bytes=sum(j["age_bytes"][cold_from:]), mean_age_days=j["mean_age_days"],
                 newest_mtime=_dt(j["newest"]), oldest_mtime=_dt(j["oldest"]), incomplete=j["incomplete"],
+                unread_bytes=kept.pop(idx.top_path(name), 0) if name else 0,
                 age_bytes=j["age_bytes"], cat_bytes=j["cat_bytes"],
             ))
+        # A top-level folder the scan could list but not look at is in it only as an error.
+        for path, b in kept.items():
+            name = path.removeprefix(idx.prefix)
+            if b and name != path and "/" not in name:
+                session.add(FolderStat(snapshot_id=snap.id, filesystem_id=snap.filesystem_id, folder=name,
+                                       taken_at=snap.started_at, incomplete=1, unread_bytes=b,
+                                       age_bytes=[0] * len(AGE_BUCKETS)))
         later = session.scalar(select(Snapshot.id).where(
             Snapshot.filesystem_id == snap.filesystem_id, Snapshot.id != snap.id,
             Snapshot.status.in_((SnapshotStatus.READY, SnapshotStatus.PRUNED)), Snapshot.started_at > snap.started_at))
-        marks.follow(session, snap, idx, latest=later is None, cold_from=cold_from)
+        marks.follow(session, snap, idx, latest=later is None, cold_from=cold_from, missing=missing)
     finally:
         idx.close()
 

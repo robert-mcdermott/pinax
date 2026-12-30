@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Storage charges: what each of the person's labs and departments is charged for a month, by filesystem and
 // top-level folder, with how each charge is worked out, their past months, and the next twelve at their trend.
-// Administrators pick any lab, and have Chargeback: every lab's charges for a month, for finance.
-import { api, bytes, date, emptyState, fsInfo, html, icon, kindLabel, mount, num, parseQuery, pct, placeHash, raw, roleLabel, state } from "/js/core.js";
+// Administrators pick any lab, and have Chargeback: every lab's charges for a month, for finance, where they close
+// a month that is over, after which its charges are final.
+import { api, bytes, date, emptyState, fsInfo, html, icon, kindLabel, modal, mount, num, parseQuery, pct, placeHash, raw, roleLabel, state, toast } from "/js/core.js";
 import { downloadCsv } from "/js/reports.js";
 import { renderSidebar } from "/js/shell.js";
 
@@ -31,6 +32,14 @@ const dayText = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "s
 // A period's last day: its end is the start of the next.
 const lastDay = (iso) => new Date(new Date(iso).getTime() - 1).toISOString();
 
+/** After a month's name: what its charges are, unless they are final. */
+const monthStatus = (d) => (d.status === "estimate" ? " (estimate)" : d.status === "open" ? " (not closed)" : "");
+const closedText = (d) => `Closed on ${date(d.closed_at)}${d.closed_by ? ` by ${d.closed_by}` : ""}`;
+
+/** Of a line's storage, what scans could not read, which is charged at its last known size. */
+const unreadNote = (f, unit) => (f.unread ? html`<p class="small muted">${icon("alert")} ${sized(f.unread, unit)} of it is in folders that scans in the month could not read,
+  counted at the size last known.</p>` : "");
+
 export async function viewCharges(el, query) {
   state.place = null;
   renderSidebar();
@@ -57,6 +66,9 @@ export async function viewCharges(el, query) {
     ${!data.priced ? html`<p class="callout">${icon("info")} <b>No storage prices are set yet</b>, so nothing is charged. The sizes below are what each lab stored.</p>` : ""}
     ${data.estimated && data.through ? html`<p class="callout">${icon("clock")} <b>${monthName(data.month)} is not over.</b>
       This is an estimate as of ${date(data.through)}: the latest scan is assumed to hold until the month's end.</p>` : ""}
+    ${data.status === "open" ? html`<p class="callout">${icon("clock")} <b>${monthName(data.month)} is not closed yet</b>, so these charges may still change.
+      They are final once a storage administrator closes the month.</p>` : ""}
+    ${data.status === "final" ? html`<p class="small muted">${icon("check")} ${closedText(data)}: these charges are final.</p>` : ""}
     ${data.labs.length ? html`<div class="stack">${data.labs.map((l) => labCard(l, data))}</div>`
       : html`<div class="card">${emptyState("tag", "No labs", admin ? "There are no labs or departments yet." : "You are not a member of a lab or department, so nothing is charged to you.")}</div>`}`);
 
@@ -102,13 +114,13 @@ function labCard(l, data) {
   return html`<section class="card charge-card">
     <div class="card-head"><div><h2>${l.lab.name}</h2>
       <div class="small muted">${kindLabel(l.lab.kind)}${role ? ` · you are its ${role === "PI" ? role : role.toLowerCase()}` : ""}</div></div>
-      <div class="charge-total"><span class="small muted">${monthName(data.month)}${data.estimated ? " (estimate)" : ""}</span><b>${charge(l.total, cur)}</b></div></div>
+      <div class="charge-total"><span class="small muted">${monthName(data.month)}${monthStatus(data)}</span><b>${charge(l.total, cur)}</b></div></div>
     ${l.filesystems.length ? l.filesystems.map((f) => fsLine(f, data))
       : html`<p class="muted small">Nothing of ${l.lab.name}'s was on a scanned filesystem in ${monthName(data.month)}.</p>`}
     ${l.history.length ? html`<h3>Past months</h3>
       <div class="table-wrap"><table class="table compact"><thead><tr><th>Month</th><th class="num">Average size</th><th class="num">Charge</th></tr></thead><tbody>
       ${l.history.map((h) => html`<tr class="${h.month === data.month ? "current" : ""}"><td>${h.month === data.month ? html`<b aria-current="page">${monthName(h.month)}</b>`
-        : html`<a class="rowlink" href="${link(h.month)}">${monthName(h.month)}</a>`}${h.estimated ? html` <span class="chip chip-queued">estimate</span>` : ""}</td>
+        : html`<a class="rowlink" href="${link(h.month)}">${monthName(h.month)}</a>`}${h.status === "estimate" ? html` <span class="chip chip-queued">estimate</span>` : h.status === "open" ? html` <span class="chip chip-muted">not closed</span>` : ""}</td>
         <td class="num">${sized(h.size, unit)}</td><td class="num nowrap">${charge(h.total, cur)}</td></tr>`)}</tbody></table></div>` : ""}
     <div data-split="${l.lab.slug}"></div>
     ${l.ahead ? ahead(l.ahead, cur) : ""}
@@ -143,6 +155,7 @@ function fsLine(f, data) {
   return html`<div class="charge-line">
     <div class="charge-line-head"><h3>${f.fs_name}</h3><b class="nowrap">${f.unpriced && Number(f.charge) === 0 ? "Not charged" : charge(f.charge, cur)}</b></div>
     <p class="small muted">${sized(f.size, unit)} on average over the month${unit ? html`, ${sized(f.billable, unit)} of it charged` : ""}.</p>
+    ${unreadNote(f, unit)}
     <ol class="plain-list periods">${f.periods.map((p) => period(p, data))}</ol>
     ${f.periods.length > 1 && !f.unpriced ? html`<p class="tiny muted">Each part is shown to the cent; the charge is worked out exactly and rounded once.</p>` : ""}
     <ul class="plain-list charge-folders" aria-label="Folders on ${f.fs_name}">${f.folders.map((d) => html`<li>
@@ -187,18 +200,27 @@ export async function viewChargeback(el, query) {
   mount(el, html`
     <div class="page-head"><div><div class="eyebrow">Administration</div><h1>Chargeback</h1>
       <p>Every lab's and department's storage charges for a month, as each sees them on <a href="#/charges">Storage charges</a>, with totals by
-        filesystem and the storage no one owns. The statement downloads as CSV: a row for each lab or department on each filesystem.</p></div>
+        filesystem and the storage no one owns. The statement downloads as CSV: a row for each lab or department on each filesystem.
+        A month's charges are final once it is closed.</p></div>
       <div class="actions toolbar">
         <label class="ctl"><span>Month</span><select class="select sm" id="c-month">
           ${months.map((m) => html`<option value="${m}" ${m === data.month ? raw("selected") : ""}>${monthName(m)}</option>`)}</select></label>
+        ${state.me.is_admin && data.status === "open" ? html`<button class="btn btn-secondary btn-sm" id="c-close">${icon("check")}Close month</button>` : ""}
+        ${state.me.is_admin && data.status === "final" ? html`<button class="btn btn-ghost btn-sm" id="c-reopen">Reopen month</button>` : ""}
         <a class="btn btn-primary btn-sm" href="${csv}" download>${icon("download")}Download CSV</a>
       </div></div>
     ${data.estimated && data.through ? html`<p class="callout">${icon("clock")} <b>${monthName(data.month)} is not over.</b>
       This is an estimate as of ${date(data.through)}: the latest scan is assumed to hold until the month's end. Its statement is marked as an estimate.</p>` : ""}
+    ${data.status === "open" ? html`<p class="callout">${icon("clock")} <b>${monthName(data.month)} is over but not closed</b>, so its charges may still change: with a scan
+      loaded late, or a price or free tier from a past day. ${state.me.is_admin ? "Close it when they are all in" : "A storage administrator closes it when they are all in"}; until then its statement is marked as open.</p>` : ""}
+    ${data.status === "final" ? html`<p class="small muted">${icon("check")} ${closedText(data)}: these charges and their statement are final, whatever changes later.</p>` : ""}
+    ${data.by_filesystem.some((f) => f.unread) ? html`<p class="callout">${icon("alert")} <b>Scans could not read some of the labs' folders</b>
+      (${data.by_filesystem.filter((f) => f.unread).map((f) => `${sized(f.unread, unitOf(f))} on ${f.fs_name}`).join(", ")}, on average), so they are charged at the size last known.
+      Give the account that scans read access to them.</p>` : ""}
     ${data.by_filesystem.some((f) => f.unpriced) ? html`<p class="callout">${icon("info")} <b>Some storage has no price</b>
       for part or all of the month, so it is not charged. Set prices on <a href="#/costs">Costs</a>.</p>` : ""}
     <div class="kpis">
-      <div class="kpi" style="--kpi-accent:var(--fh-teal)"><div class="label">Total charges</div><div class="value">${charge(data.total, cur)}</div><div class="sub">${monthName(data.month)}${data.estimated ? " · estimate" : ""}</div></div>
+      <div class="kpi" style="--kpi-accent:var(--fh-teal)"><div class="label">Total charges</div><div class="value">${charge(data.total, cur)}</div><div class="sub">${monthName(data.month)}${{ estimate: " · estimate", open: " · not closed", final: " · final" }[data.status]}</div></div>
       <div class="kpi"><div class="label">Labs and departments charged</div><div class="value">${num(charged)}</div><div class="sub">of ${num(data.labs.length)} with storage</div></div>
       ${state.me.sees_all ? html`<a class="kpi" href="#/folders?unmapped=1" style="--kpi-accent:var(--fh-yellow)"><div class="label">Unbilled storage</div><div class="value">${sized(unbilled, unit)}</div><div class="sub">On average, in folders no one owns · assign owners</div></a>`
         : html`<div class="kpi" style="--kpi-accent:var(--fh-yellow)"><div class="label">Unbilled storage</div><div class="value">${sized(unbilled, unit)}</div><div class="sub">On average, in folders no one owns</div></div>`}
@@ -225,6 +247,32 @@ export async function viewChargeback(el, query) {
     </div>`);
 
   el.querySelector("#c-month")?.addEventListener("change", (e) => { location.hash = `#/chargeback?month=${e.target.value}`; });
+  const change = async (method, done) => {
+    try {
+      await api(`admin/costs/closed/${data.month}`, { method });
+      toast(done);
+    } catch (e) { toast(e.message, "error"); }  // such as one closed meanwhile: show it as it is now
+    viewChargeback(el, query);
+  };
+  el.querySelector("#c-close")?.addEventListener("click", async () => {
+    const ok = await modal({
+      title: `Close ${monthName(data.month)}?`,
+      body: html`<p>Its charges, ${charge(data.total, cur)} in all, and its statement stay as they are now, and labs see them as final.
+        Scans loaded later no longer change them, and prices and free tiers can no longer change in it.</p>
+        <p>Check first that the month's scans are all loaded${data.by_filesystem.some((f) => f.unpriced) ? ", and that the storage with no price is meant to have none" : ""}.</p>`,
+      confirm: "Close month",
+    });
+    if (ok) change("POST", `${monthName(data.month)} is closed`);
+  });
+  el.querySelector("#c-reopen")?.addEventListener("click", async () => {
+    const ok = await modal({
+      title: `Reopen ${monthName(data.month)}?`,
+      body: html`<p>Its charges are worked out again from the scans and prices as they are now, and may differ from the statement
+        already sent (${charge(data.total, cur)} in all). The audit log keeps that total.</p>`,
+      confirm: "Reopen month", tone: "navy",
+    });
+    if (ok) change("DELETE", `${monthName(data.month)} is open again`);
+  });
   // The next twelve months take longer to work out, so they follow the month's charges.
   const box = el.querySelector("#c-ahead");
   mount(box, html`<div class="card"><div class="card-head"><h2>The next 12 months</h2><span class="small muted">Working out…</span></div></div>`);

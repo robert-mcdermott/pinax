@@ -30,7 +30,8 @@ kept in full.
 
 Totals can be **checked**: `pinax check` compares every directory of an index with `fs-inventory rollup`, an
 independent computation, and reports any difference. When fs-inventory could not read a folder, its totals are
-lower bounds, and Pinax says so where they appear.
+lower bounds, and Pinax says so where they appear. Charges and cleanup plans do not take such a folder as empty: they
+count it at the size last known.
 
 ## Labs, departments, and folder ownership
 
@@ -92,7 +93,8 @@ Administrators set each filesystem's **price** (per TB or TiB a month, from a da
 free for every lab, for every department, or for one lab as an exception). A lab's monthly **charge** is worked out
 from its folders' sizes over the month, scan by scan, less what is free, at the price on each day: a month with a
 price change is charged in parts. This month's charge is an estimate to the month's end. **Chargeback** is every
-lab's charges for a month, with a CSV statement for finance.
+lab's charges for a month, with a CSV statement for finance. Administrators **close** a month that is over when
+everything in it is right, and its charges are then final.
 
 ## Cleanup plans and tags
 

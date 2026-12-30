@@ -469,7 +469,8 @@ def collection(session: Session, ident, wanted: list[tuple[int, str | None]]) ->
     matched = {(h.filesystem_id, h.path) for h in hits}
     hits = [h for h in hits if not any((h.filesystem_id, p) in matched
                                        for p in ancestors(h.path, fss[h.filesystem_id].root)[1:])]
-    cols = (MarkedFolderStat.mark_id, MarkedFolderStat.taken_at, MarkedFolderStat.present, MarkedFolderStat.bytes,
+    cols = (MarkedFolderStat.mark_id, MarkedFolderStat.taken_at, MarkedFolderStat.present,
+            (MarkedFolderStat.bytes + MarkedFolderStat.unread_bytes).label("bytes"),
             MarkedFolderStat.files, MarkedFolderStat.cold_bytes, MarkedFolderStat.mean_age_days)
     stats = session.execute(select(*cols).where(MarkedFolderStat.mark_id.in_([m.id for m in hits]))
                             .order_by(MarkedFolderStat.taken_at)).all()
@@ -481,7 +482,8 @@ def collection(session: Session, ident, wanted: list[tuple[int, str | None]]) ->
     for fs_id in {m.filesystem_id for m in hits}:
         latest_id = session.scalar(select(Snapshot.id).where(Snapshot.filesystem_id == fs_id, Snapshot.status.in_(
             (SnapshotStatus.READY, SnapshotStatus.PRUNED))).order_by(Snapshot.started_at.desc()).limit(1))
-        for folder, b in session.execute(select(FolderStat.folder, FolderStat.bytes).where(FolderStat.snapshot_id == latest_id)):
+        for folder, b in session.execute(select(FolderStat.folder, FolderStat.bytes + FolderStat.unread_bytes)
+                                         .where(FolderStat.snapshot_id == latest_id)):
             if (lab := owners.get((fs_id, folder))) is not None:
                 held[(lab.id, fs_id)] += b
     currency, day = get_settings().currency, utcnow().date()

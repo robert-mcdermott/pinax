@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The HTTP API: who can see what, and that reports answer correctly."""
 
+import pytest
 from conftest import FILES, ROOT, login
 
 ALPHA = ROOT + "/alpha_lab"
@@ -129,3 +130,53 @@ def test_history_and_snapshots(client):
     login(client, "ivy")
     snaps = client.get("/api/admin/snapshots").json()
     assert snaps[0]["status"] == "ready" and snaps[0]["errors"] == 1
+
+
+@pytest.fixture
+def ten_filesystems(client, tmp_path):
+    """The usual catalog and nine more filesystems, more than the indexes that stay open; the Alpha Lab has a folder
+    on each."""
+    from scanfix import write_scan
+
+    from pinax.db import session_scope
+    from pinax.models import Filesystem, Lab, LabFolder
+    from pinax.snapshots import indexes, ingest_scan
+
+    with session_scope() as s:
+        alpha = s.query(Lab).filter_by(slug="alpha").one()
+        for n in range(1, 10):
+            fs = Filesystem(slug=f"fs{n}", name=f"FS {n}", root=f"/research/fs{n}")
+            s.add(fs)
+            s.flush()
+            s.add(LabFolder(lab_id=alpha.id, filesystem_id=fs.id, path="alpha_lab"))
+    for n in range(1, 10):
+        write_scan(tmp_path / f"fs{n}", f"/research/fs{n}", [{"path": f"alpha_lab/run{n}.bam", "size": 100 + n, "age_days": 9}])
+        with session_scope() as s:
+            ingest_scan(s, tmp_path / f"fs{n}", progress=lambda m: None)
+    assert indexes.size < 10
+    return client
+
+
+@pytest.mark.parametrize("who", ["ivy", "ada"])
+def test_more_filesystems_than_indexes_stay_open(ten_filesystems, who):
+    """Every page of a home over all of them answers, for an administrator and for someone whose lab has them all."""
+    login(ten_filesystems, who)
+    pages = {"tree": {"depth": 2}, "depth": {}, "types": {}, "owners": {}, "files": {"q": "run*.bam"}, "files/count": {},
+             "cold": {"older": 1}, "history": {}, "changes": {}, "changed": {}, "home": {}, "scan-days": {}}
+    got = {}
+    for page, query in pages.items():
+        r = ten_filesystems.get(f"/api/{page}", params=query)
+        assert r.status_code == 200, f"{page}: {r.text}"
+        got[page] = r.json()
+    assert len(got["tree"]["tiles"]) == 10
+    assert {f["fs"] for f in got["files"]["files"]} == {"fast", *(f"fs{n}" for n in range(1, 10))}
+
+
+def test_many_people_at_once_over_more_filesystems_than_stay_open(ten_filesystems):
+    """Requests that each open every index, at the same time: none loses one to another."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    login(ten_filesystems, "ivy")
+    with ThreadPoolExecutor(12) as pool:
+        codes = list(pool.map(lambda page: ten_filesystems.get(f"/api/{page}").status_code, ["tree", "types", "files"] * 16))
+    assert set(codes) == {200}

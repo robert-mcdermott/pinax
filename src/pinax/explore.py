@@ -709,16 +709,12 @@ def files(session: Session, ident: Identity, fs_slug, path, *, flt: FileFilter, 
         where, args = flt.sql(p.idx)
         rows = p.idx.files(p.path, where=where, params=args, order=FILE_SORTS[sort], limit=limit,
                            direct_only=flt.direct)
-        streams.append([_file_json(p.fs.slug, r) | {"_r": r} for r in rows])
+        names = p.idx.user_names()  # each filesystem's own: a number may be someone else's on another
+        streams.append([_file_json(p.fs.slug, r) | {"owner": names.get(r["uid"]), "_r": r} for r in rows])
     key = _merge_key(sort)
     merged = list(heapq.merge(*streams, key=lambda x: key(x["_r"])))[:limit]
     for m in merged:
         m.pop("_r", None)
-    names: dict[int, str | None] = {}
-    for p in places:
-        names.update(p.idx.user_names())
-    for m in merged:
-        m["owner"] = names.get(m["uid"])
     out = {"files": merged, **_scope_meta(places)}
     if with_summary:
         out["total"] = _count(places, flt) | {"shown": len(merged)}

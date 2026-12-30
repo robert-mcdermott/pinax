@@ -224,29 +224,20 @@ def search(job_id: int, offset: int = Query(0, ge=0), limit: int = Query(500, ge
     from .. import jobs
 
     job = _job(session, identity, job_id)
-    rows = jobs.results(job, offset=offset, limit=limit)
-    fs = job.request.get("fs") or (job.request["places"][0]["fs"] if job.request.get("places") else None)
-    return {**jobs.job_json(session, job), "rows": [explore._file_json(fs, r) for r in rows], "offset": offset}
+    return {**jobs.job_json(session, job), "rows": jobs.results(job, offset=offset, limit=limit), "offset": offset}
 
 
 @router.get("/files/jobs/{job_id}/csv")
 def search_csv(job_id: int, identity: Identity = Depends(current_identity), session: Session = Depends(get_session)):
-    """Everything a search in the background found, as CSV."""
-    import duckdb
+    """Everything a search in the background found, as CSV, with the columns Find files' has."""
     from fastapi.responses import FileResponse
 
     from .. import jobs
 
     job = _job(session, identity, job_id)
-    parts = jobs.all_parts(job)
-    if job.status != "done" or not parts:
+    out = jobs.write_csv(job, COLUMNS)
+    if out is None:
         raise HTTPException(409, "That search has no results to download")
-    out = jobs.job_dir(job.id) / "results.csv"
-    if not out.exists():
-        source = "read_parquet([" + ", ".join("'" + str(p).replace("'", "''") + "'" for p in parts) + "])"
-        order = explore.FILE_SORTS[job.request["sort"]]
-        with duckdb.connect() as con:
-            con.execute(f"COPY (SELECT * FROM {source} ORDER BY {order}) TO '{out!s}' (HEADER, DELIMITER ',')")
     return FileResponse(out, media_type="text/csv", filename=f"pinax-search-{job.id}.csv")
 
 

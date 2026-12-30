@@ -106,7 +106,7 @@ def _from_catalog():
     yield GaugeMetricFamily("pinax_var_size_bytes", "Size of the disk holding PINAX_VAR_ROOT (indexes, the SQLite "
                             "catalog, search results)", value=disk.total)
     yield GaugeMetricFamily("pinax_var_free_bytes", "Free space on the disk holding PINAX_VAR_ROOT", value=disk.free)
-    yield GaugeMetricFamily("pinax_indexes_open", "Snapshot indexes this web app has open", value=len(indexes._items))
+    yield GaugeMetricFamily("pinax_indexes_open", "Snapshot indexes this web app has open", value=len(indexes))
     running, waiting = limits.wide_state()
     turns = _gauge("pinax_wide_queries", "Whole-filesystem file queries running, and waiting for one of the "
                    "PINAX_WIDE_QUERIES turns", ["state"])

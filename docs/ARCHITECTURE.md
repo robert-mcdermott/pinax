@@ -247,9 +247,19 @@ are recorded as skipped or failed, with why, and a heartbeat row tells *Scans* w
 (`docs/DEPLOYMENT.md`).
 
 Only scans whose manifest says `complete` are accepted (`--allow-incomplete` also accepts `incomplete`, where
-stalled directories are missing). Directories the scanner could not read or did not enter (mount points,
+stalled directories are missing). A scan that could not read its root is refused: with nothing in it,
+everything would look deleted. Directories the scanner could not read or did not enter (mount points,
 `--max-depth`) are counted in `incomplete`, so the interface can say when totals are lower bounds. A directory
 reached a second time under `--detect-cycles` is not: its contents are counted where it was first found.
+
+**What a scan could not read** has not gone, so charges and cleanup plans must not take it as gone (`unread.py`). At
+ingest, each folder the scan failed to open, list, or look into is looked up in the scans before, newest first, for
+the last one that read it, and what was known of it beyond what this scan counted is kept: by folder
+(`unread_folder`), so the next scan knows it too after the index it came from is pruned, and added up for each
+top-level and each marked folder (`unread_bytes`). Charges, and the sizes in cleanup plans and tags, count it; the
+scan's own totals, and so the age map, History, and the forecasts made from them, stay what the scan counted. Nothing
+is known of a folder no kept scan has read. Mount points the scan was told not to enter are left out: that is a
+choice, not a failure.
 
 ## Checking the totals
 
@@ -317,7 +327,9 @@ storage, with many owners and a billion files, is measured in wave 15.
 
 `index.py` opens each snapshot's `index.duckdb` read-only and gives every request its own cursor. All
 values from requests are bound as parameters; the only SQL fragments built in code come from fixed lists
-(the size metrics, the sort orders). Recently used indexes stay open (`IndexCache`).
+(the size metrics, the sort orders). The eight indexes used last stay open (`IndexCache`). A request over every
+filesystem may need more at once, and others open theirs meanwhile, so one past the eight is not closed but let go
+of: it closes when the last request using it is done with it.
 
 - **Treemap** (`/api/tree`): the node, its largest 60 children by the chosen size metric, and for two levels
   each child's largest 12 children. The rest are summed into one "smaller folders" tile; a folder's own files
@@ -388,9 +400,10 @@ explanation rather than a gateway error.
 **Searches in the background** (`jobs.py`, *Searches*) are for what a page cannot wait for: a search of a whole
 filesystem (for administrators, from *Find files*) runs in Pinax's own worker threads, at most `PINAX_WIDE_QUERIES`
 at once, taking the same turns as those of pages, each within `PINAX_JOB_TIMEOUT` (an hour), and writes every match,
-in order, to a Parquet file under `VAR_ROOT/jobs`, kept for `PINAX_JOB_DAYS` (7). A job searches the scans the
-person saw when they asked; only they and administrators see it, and its CSV is written once, when first asked
-for. A job left queued or running when Pinax stops is marked as stopped when it starts again.
+in order and with its owner's name, to a Parquet file for each filesystem under `VAR_ROOT/jobs`, kept for
+`PINAX_JOB_DAYS` (7). A job searches the scans the
+person saw when they asked; only they and administrators see it, and its CSV, with the columns and
+values *Find files*' has, is written once, when first asked for. A job left queued or running when Pinax stops is marked as stopped when it starts again.
 
 ## Forecasts
 
@@ -459,6 +472,7 @@ the filesystem, ingest looks for every marked folder:
 - else at another path with the same inode, since a rename or a move within the filesystem keeps it: it is
   offered as *moved*, for a person to confirm (the mark then follows it) or dismiss. It is not followed on its own,
   because a deleted directory's inode can be given to a new one;
+- else, inside a folder the scan could not read: it has not been seen. It stays as it was, with its last totals;
 - else it is *gone*.
 
 Only the filesystem's latest scan changes where a mark is; an older scan found late adds to its history. A new
@@ -488,7 +502,8 @@ is shown too; with free tiers, those need not add up to the plan's.
 **Progress** comes from the scans after a folder was added: one gone (and not moved) is done; one compressed is
 done once it has shrunk by nine tenths of its estimate (recorded when it was added); one smaller than when added
 is partly done; one at another path with its inode freed nothing. What is done is shown with the scan that showed
-it, and what it saves a month now: what the freed space would cost the lab if it were back, less what a moved folder
+it (never a scan that could not read the folder: it is still to do then, at the size last known), and what it
+saves a month now: what the freed space would cost the lab if it were back, less what a moved folder
 costs where it went. What a plan would still save counts only what is not done. A plan downloads as CSV, a row per
 folder, for the lab or the storage team.
 
@@ -587,7 +602,13 @@ of a folder also records who had it until then, from the beginning; a folder tha
 owner's throughout. `/api/admin/costs/charges?month=YYYY-MM` returns every lab's and department's charges for a
 month, by filesystem and folder, with the prices that applied, what is unbilled, and totals by filesystem; with
 `fmt=csv`, the month's statement for finance, a row for each lab or department on each filesystem and one for each
-filesystem's unbilled storage, marked final or estimate. *Chargeback* shows it.
+filesystem's unbilled storage, marked estimate, open, or final. *Chargeback* shows it.
+
+**Closing a month** (`charges.close_month`, `POST /api/admin/costs/closed/YYYY-MM`) keeps all of that as it is then,
+in `closed_month`, and everything that shows the month's charges reads it from there: only then are they final. It is
+for an administrator to do, not done when the month ends, since a scan may still be waiting to be ingested or a price
+to be set. A price or free tier that would apply in a closed month is refused if the filesystem had any lab's storage
+in it, so that the schedule keeps saying where the charges came from. `DELETE` reopens it.
 
 Each line is also split into **periods**, runs of the month with one price and one free tier, so the charge can be
 shown worked out: a period's charge is its average billable size times its price times its share of the month.
@@ -615,7 +636,8 @@ the month shows at once; adding up the ranges overstates the range); storage no 
     (the cookie holds a random token, the catalog only its SHA-256), HttpOnly, SameSite=Lax, Secure in production,
     ended by signing out, expiry, deactivation, or a password set or changed; a temporary password, made up by Pinax
     and shown once, must be changed before anything else; five failures in a row lock an account for 15 minutes,
-    with the same answer whatever went wrong; requests that change something must come from a page of Pinax (their
+    each attempt counted before its password is checked so that many at once are no more than five, with the same
+    answer whatever went wrong; requests that change something must come from a page of Pinax (their
     `Origin`).
   - `header`: trusts a username header set by a single sign-on proxy, as Tundra does, and only on requests that
     come straight from the proxy's address (`PINAX_TRUSTED_PROXIES`); the same header from anywhere else is

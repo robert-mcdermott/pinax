@@ -10,11 +10,18 @@ of the month:
 
     charge = sum over stretches of max(0, size - free) * price per byte per month * (stretch / month)
 
+A folder a scan could not read is charged at the size last known of it (unread.py), until a scan reads it again, and
+each line says how much of it is that (`unread`).
+
 Before a filesystem's first scan there is nothing to charge, and before its first price, no price. Folders no lab
 owns, and the files directly in the root, are charged to no one (unbilled). The month in progress is an estimate:
 the latest scan holds until the month's end, at the prices and free tiers scheduled. Everything is worked out
 exactly (as fractions) and rounded to the currency's minor unit only at the end, line by line, so a statement adds
 up to its lines.
+
+Charges are worked out when asked for, so a month that is over may still change: a scan of it loaded late, a price or
+free tier from a past day, a lab made a department. An administrator closes the month (`close_month`) when all that is
+in, and from then on its charges are the ones kept then: only they are final.
 """
 
 from bisect import bisect_right
@@ -26,19 +33,22 @@ from fractions import Fraction
 from itertools import pairwise
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .costs import UNITS, price_text, shown
+from .costs import UNITS, CostError, _audit, month_name, price_text, shown
 from .db import utcnow
 from .forecast import HORIZON, MONTH_DAYS, WINDOW_DAYS, Z, fit
-from .models import Filesystem, FolderStat, FreeTier, Lab, LabFolder, Price, Snapshot, SnapshotStatus
+from .models import ClosedMonth, Filesystem, FolderStat, FreeTier, Lab, LabFolder, Price, Snapshot, SnapshotStatus, User
 from .ownership import Owners
 
 SCANNED = (SnapshotStatus.READY, SnapshotStatus.PRUNED)
 # Currencies whose smallest unit is the whole unit (ISO 4217 minor units of 0); others have hundredths.
 WHOLE = {"BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF"}
 US = timedelta(microseconds=1)
+# What a month's charges are: not over yet; over, but they may still change; closed.
+ESTIMATE, OPEN, FINAL = "estimate", "open", "final"
 
 
 def month_bounds(month: str) -> tuple[datetime, datetime]:
@@ -89,11 +99,13 @@ class Line:
     folders: dict[str, Fraction | int] = field(default_factory=lambda: defaultdict(int))
     free: set[int] = field(default_factory=set)  # free tiers (bytes) that applied
     unpriced: Fraction | int = 0  # share of the month with storage but no price
+    unread: Fraction | int = 0  # of the size, what scans could not read, as last known
     periods: list[Period] = field(default_factory=list)
 
     def finish(self, month: int, per_byte: dict[int, Fraction]) -> None:
         """From sums over a month `month` microseconds long to averages over it, and the charge."""
-        self.size, self.billable, self.unpriced = (Fraction(v, month) for v in (self.size, self.billable, self.unpriced))
+        self.size, self.billable, self.unpriced, self.unread = (
+            Fraction(v, month) for v in (self.size, self.billable, self.unpriced, self.unread))
         self.folders = {k: Fraction(v, month) for k, v in self.folders.items()}
         for p in self.periods:
             p.share, p.size, p.billable = (Fraction(v, month) for v in (p.share, p.size, p.billable))
@@ -153,14 +165,14 @@ def filesystem_lines(session: Session, fs: Filesystem, start: datetime, end: dat
     first = max((i for i, s in enumerate(snaps) if s.started_at <= start), default=0)
     snaps = snaps[first:]
     owners = Owners(session, fs.id)
-    sizes: dict[int, dict[str, int]] = defaultdict(dict)
+    sizes: dict[int, dict[str, tuple[int, int]]] = defaultdict(dict)  # each folder's, and how much of it was unread
     if snaps:
-        stats = select(FolderStat.snapshot_id, FolderStat.folder, FolderStat.bytes).where(
+        stats = select(FolderStat.snapshot_id, FolderStat.folder, FolderStat.bytes, FolderStat.unread_bytes).where(
             FolderStat.snapshot_id.in_([s.id for s in snaps]))
         if only is not None:  # just the folders those labs ever had
             stats = stats.where(FolderStat.folder.in_(owners.ever_owned_by(only)))
-        for sid, folder, b in session.execute(stats):
-            sizes[sid][folder] = b
+        for sid, folder, b, unread in session.execute(stats):
+            sizes[sid][folder] = b + unread, unread
     scan_times = [s.started_at for s in snaps]
     price_rows = session.scalars(select(Price).where(Price.filesystem_id == fs.id)).all()
     prices = _Schedule([(p.starts, p) for p in price_rows])
@@ -179,15 +191,17 @@ def filesystem_lines(session: Session, fs: Filesystem, start: datetime, end: dat
         span = (b - a) // US
         price = prices.at(a)
         held: dict[int, int] = defaultdict(int)
-        for folder, size in sizes[snaps[i].id].items():
+        for folder, (size, unread) in sizes[snaps[i].id].items():
             lab_id = owners.at(folder, a) if folder else None
             if lab_id in labs:
                 if only is None or lab_id in only:
                     lines[lab_id].folders[folder] += size * span
+                    lines[lab_id].unread += unread * span
                     held[lab_id] += size
             elif only is None:
                 unbilled.folders[folder] += size * span
                 unbilled.size += size * span
+                unbilled.unread += unread * span
         for lab_id, size in held.items():
             line, (free, unit) = lines[lab_id], tiers.at(labs[lab_id], a)
             billable = max(0, size - free)
@@ -232,7 +246,7 @@ def _period_json(p: Period, currency: str) -> dict:
 
 def _line_json(line: Line, fs: Filesystem, prices: list[dict], currency: str) -> dict:
     return {"fs": fs.slug, "fs_name": fs.name, "size": _bytes(line.size), "billable": _bytes(line.billable),
-            "free": sorted(line.free),
+            "unread": _bytes(line.unread), "free": sorted(line.free),
             "charge": str(money(line.charge, currency)), "unpriced": line.unpriced > 0, "prices": prices,
             "periods": [_period_json(p, currency) for p in line.periods],
             "folders": sorted(({"folder": k, "size": _bytes(v)} for k, v in line.folders.items() if v),
@@ -242,8 +256,12 @@ def _line_json(line: Line, fs: Filesystem, prices: list[dict], currency: str) ->
 def monthly_charges(session: Session, month: str, *, now: datetime | None = None,
                     labs_only: set[int] | None = None) -> dict:
     """Every lab's and department's charges for `month` ('YYYY-MM'), by filesystem, with what no one owns. With
-    `labs_only`, those labs alone (and no unbilled storage)."""
+    `labs_only`, those labs alone (and no unbilled storage). `status` is estimate (the month is not over), open (it
+    is, and has not been closed, so its charges may still change), or final (closed: as they were then)."""
     start, end = month_bounds(month)
+    month = f"{start:%Y-%m}"
+    if (closed := session.scalar(select(ClosedMonth).where(ClosedMonth.month == month))) is not None:
+        return _as_closed(session, closed, labs_only)
     now = now or utcnow()
     currency = get_settings().currency
     labs = {lab.id: lab for lab in session.scalars(select(Lab))}
@@ -253,7 +271,7 @@ def monthly_charges(session: Session, month: str, *, now: datetime | None = None
     unbilled, by_fs = [], []
     for fs in session.scalars(select(Filesystem).where(Filesystem.active.is_(True)).order_by(Filesystem.name)):
         lines, nobody, prices = filesystem_lines(session, fs, start, end, labs, labs_only)
-        fs_total, held, billable = zero, Fraction(0), Fraction(0)
+        fs_total, held, billable, unread = zero, Fraction(0), Fraction(0), Fraction(0)
         for lab_id, line in lines.items():
             j = _line_json(line, fs, prices, currency)
             by_lab[lab_id].append(j)
@@ -261,19 +279,74 @@ def monthly_charges(session: Session, month: str, *, now: datetime | None = None
             fs_total += Decimal(j["charge"])
             held += line.size
             billable += line.billable
+            unread += line.unread
         if labs_only is None:
             if nobody.size:
                 unbilled.append(_line_json(nobody, fs, prices, currency))
             by_fs.append({"fs": fs.slug, "fs_name": fs.name, "charge": str(fs_total), "prices": prices,
                           "size": _bytes(held), "billable": _bytes(billable), "unbilled": _bytes(nobody.size),
+                          "unread": _bytes(unread),
                           "unpriced": any(line.unpriced for line in lines.values())})
     rows = [{"lab": {"slug": labs[i].slug, "name": labs[i].name, "kind": labs[i].kind, "active": labs[i].active},
              "total": str(totals[i]), "filesystems": by_lab[i]} for i in by_lab]
     rows.sort(key=lambda r: (-Decimal(r["total"]), r["lab"]["name"]))
     return {"month": month, "currency": currency, "start": _iso(start), "end": _iso(end),
             "days": (end - start).days, "estimated": now < end, "through": _iso(now) if start <= now < end else None,
+            "status": ESTIMATE if now < end else OPEN, "closed_at": None, "closed_by": None,
             "labs": rows, "unbilled": unbilled, "by_filesystem": by_fs,
             "total": str(sum((Decimal(r["total"]) for r in rows), zero))}
+
+
+# ---------- Closing a month ----------
+
+def _as_closed(session: Session, closed: ClosedMonth, labs_only: set[int] | None) -> dict:
+    """A closed month's charges as they were when it was closed; with `labs_only`, those labs' alone."""
+    out = {**closed.charges, "status": FINAL, "closed_at": _iso(closed.closed_at),
+           "closed_by": closed.closed_by.display_name if closed.closed_by else None}
+    if labs_only is None:
+        return out
+    slugs = set(session.scalars(select(Lab.slug).where(Lab.id.in_(labs_only))))
+    rows = [r for r in out["labs"] if r["lab"]["slug"] in slugs]
+    return {**out, "labs": rows, "unbilled": [], "by_filesystem": [],
+            "total": str(sum((Decimal(r["total"]) for r in rows), money(Fraction(0), out["currency"])))}
+
+
+def close_month(session: Session, actor: User | None, month: str, *, now: datetime | None = None) -> ClosedMonth:
+    """Make a month's charges final: keep them as they are now, whatever changes later. An administrator does it, once
+    the month's scans and prices are in; it is not done by itself, since only they know that."""
+    start, end = month_bounds(month)
+    month, now = f"{start:%Y-%m}", now or utcnow()
+    if now < end:
+        raise CostError(f"{month_name(month)} is not over yet, so its charges cannot be final", 409)
+    if month not in months(session, now):
+        raise CostError(f"There were no scans by the end of {month_name(month)}, so there is nothing to close", 409)
+    already = CostError(f"{month_name(month)} is already closed", 409)
+    if session.scalar(select(ClosedMonth.id).where(ClosedMonth.month == month)) is not None:
+        raise already
+    out = monthly_charges(session, month, now=now)
+    closed = ClosedMonth(month=month, closed_at=now, closed_by=actor, charges=out)
+    session.add(closed)
+    _audit(session, actor, "cost.month_closed", f"Closed {month_name(month)} at {out['total']} {out['currency']}",
+          {"month": month, "total": out["total"], "currency": out["currency"]})
+    try:
+        session.flush()
+    except IntegrityError:  # someone else closed it meanwhile
+        raise already from None
+    return closed
+
+
+def reopen_month(session: Session, actor: User | None, month: str) -> None:
+    """Take back a month's close: its charges are worked out when asked for again, and may differ from what was
+    final (the audit log keeps the total it was closed at)."""
+    month = f"{month_bounds(month)[0]:%Y-%m}"
+    closed = session.scalar(select(ClosedMonth).where(ClosedMonth.month == month))
+    if closed is None:
+        raise CostError(f"{month_name(month)} is not closed", 404)
+    total, currency = closed.charges["total"], closed.charges["currency"]
+    _audit(session, actor, "cost.month_reopened", f"Reopened {month_name(month)}, closed at {total} {currency}",
+          {"month": month, "total": total, "currency": currency, "closed_at": _iso(closed.closed_at)})
+    session.delete(closed)
+    session.flush()
 
 
 def months(session: Session, now: datetime | None = None) -> list[str]:
@@ -299,6 +372,7 @@ def lab_history(session: Session, lab_ids: set[int], *, now: datetime | None = N
         m = monthly_charges(session, month, now=now, labs_only=lab_ids)
         for row in m["labs"]:
             out[row["lab"]["slug"]].append({"month": month, "total": row["total"], "estimated": m["estimated"],
+                                            "status": m["status"],
                                             "size": sum(f["size"] for f in row["filesystems"])})
     return dict(out)
 
@@ -352,7 +426,8 @@ def charges_ahead(session: Session, lab_ids: set[int] | None = None, *, now: dat
             continue
         # Each lab's size in each recent scan, added up in one pass over the folders' history.
         held: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
-        for sid, folder, b in session.execute(select(FolderStat.snapshot_id, FolderStat.folder, FolderStat.bytes).where(
+        for sid, folder, b in session.execute(select(
+                FolderStat.snapshot_id, FolderStat.folder, FolderStat.bytes + FolderStat.unread_bytes).where(
                 FolderStat.snapshot_id.in_([s.id for s in snaps]), FolderStat.folder.in_(sorted(owner)))):
             held[owner[folder]][sid] += b
         price_rows = session.scalars(select(Price).where(Price.filesystem_id == fs.id)).all()
@@ -418,23 +493,23 @@ def ahead_totals(per_lab: dict[int, dict], currency: str) -> dict:
 
 
 STATEMENT_COLUMNS = ["month", "status", "lab", "lab_name", "kind", "filesystem", "average_bytes", "charged_bytes",
-                     "unit", "average", "charged", "prices", "charge", "currency"]
+                     "unit", "average", "charged", "prices", "charge", "currency", "unread_bytes"]
 
 
 def statement_rows(out: dict) -> list[list]:
     """A month's charges (from `monthly_charges`) as a statement: a row for each lab or department on each
     filesystem, and one for each filesystem's unbilled storage. Sizes are averages over the month, in bytes and in
-    the unit the price is in; `prices` are the prices that applied, from their day on."""
-    status = "estimate" if out["estimated"] else "final"
-
+    the unit the price is in; `prices` are the prices that applied, from their day on; `unread_bytes` is how much of
+    the average size is of folders the scans could not read, at their last known size. `status` is the month's:
+    estimate, open, or final."""
     def row(lab: dict | None, line: dict) -> list:
         unit = next((p["unit"] for p in reversed(line["periods"]) if p["unit"]),
                     line["prices"][-1]["unit"] if line["prices"] else None)
         prices = "; ".join(f"{p['price']} per {p['unit']} from {p['from']}" for p in line["prices"])
-        return [out["month"], status, lab["slug"] if lab else "", lab["name"] if lab else "(no one)",
+        return [out["month"], out["status"], lab["slug"] if lab else "", lab["name"] if lab else "(no one)",
                 lab["kind"] if lab else "unbilled", line["fs"], line["size"], line["billable"], unit or "",
                 shown(line["size"], unit) if unit else "", shown(line["billable"], unit) if unit else "", prices,
-                line["charge"], out["currency"]]
+                line["charge"], out["currency"], line["unread"]]
 
     rows = [row(r["lab"], line) for r in out["labs"] for line in r["filesystems"]]
     return rows + [row(None, line) for line in out["unbilled"]]
@@ -479,8 +554,8 @@ def split_by_tag(session: Session, lab: Lab, month: str, tag_id: int, *, now: da
         parent = {mid: next((by_path[p] for p in ancestors(m.path, fs.root)[1:] if p in by_path), None)
                   for mid, (m, _) in marks.items()}
         stats = session.execute(select(MarkedFolderStat.mark_id, MarkedFolderStat.taken_at, MarkedFolderStat.present,
-                                       MarkedFolderStat.bytes).where(MarkedFolderStat.mark_id.in_(list(marks)),
-                                                                     MarkedFolderStat.taken_at < end)
+                                       (MarkedFolderStat.bytes + MarkedFolderStat.unread_bytes).label("bytes"))
+                                .where(MarkedFolderStat.mark_id.in_(list(marks)), MarkedFolderStat.taken_at < end)
                                 .order_by(MarkedFolderStat.taken_at)).all()
         times = sorted({s.taken_at for s in stats})
         cuts = sorted({start, end} | {t for t in times if start < t < end})
@@ -508,4 +583,5 @@ def split_by_tag(session: Session, lab: Lab, month: str, tag_id: int, *, now: da
             for v, d in sorted(values.items(), key=lambda kv: -kv[1]["charge"])]
     return {"month": month, "currency": currency, "tag": {"id": tag.id, "label": tag.label} if tag else None,
             "total": row["total"] if row else str(money(Fraction(0), currency)), "values": rows,
-            "untagged": str(money(max(Fraction(0), untagged), currency)), "estimated": out["estimated"]}
+            "untagged": str(money(max(Fraction(0), untagged), currency)), "estimated": out["estimated"],
+            "status": out["status"]}

@@ -148,23 +148,64 @@ def recover() -> None:
             s.delete(job)
 
 
-def results(job: SearchJob, *, offset: int = 0, limit: int = 500) -> list[dict]:
-    """A page of a job's matches, in the order asked for (each place's in order, merged)."""
+def _quote(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _found(con: duckdb.DuckDBPyConnection, job: SearchJob) -> tuple[str, str] | None:
+    """What a job found, as SQL for its rows and their order (each place's matches in the order asked for, merged as
+    a page merges them); None if there is nothing. Each part holds one place's matches and is numbered as the place
+    is, which says what filesystem they are on (`fs`)."""
+    from .categories import DEFAULTS
     from .explore import FILE_SORTS
 
     parts = sorted(job_dir(job.id).glob("part-*.parquet"))
     if job.status != DONE or not parts:
-        return []
-    order = FILE_SORTS[job.request["sort"]]
-    source = "read_parquet([" + ", ".join("'" + str(p).replace("'", "''") + "'" for p in parts) + "])"
+        return None
+    places = job.request["places"]
+    each = [(int(p.stem.removeprefix("part-")), f"read_parquet({_quote(str(p))})") for p in parts]
+    # Results kept from before an upgrade may lack a column: owners' names, or categories by name.
+    has = {name for name, *_ in con.execute(f"DESCRIBE SELECT * FROM {each[0][1]}").fetchall()}
+    extra = "" if "owner" in has else ", NULL::VARCHAR AS owner"
+    if "category" not in has:
+        extra += f", [{', '.join(_quote(c.key) for c in DEFAULTS)}][cat + 1] AS category"
+    rows = " UNION ALL ".join(f"SELECT {i} AS place, {_quote(places[i]['fs'])} AS fs, *{extra} FROM {source}"
+                              for i, source in each)
+    return f"({rows})", f"{FILE_SORTS[job.request['sort']]}, place, path"
+
+
+def results(job: SearchJob, *, offset: int = 0, limit: int = 500) -> list[dict]:
+    """A page of a job's matches, in the order asked for, each with its filesystem and its owner's name."""
+    from .explore import _file_json
+
     with duckdb.connect() as con:
-        cur = con.execute(f"SELECT * FROM {source} ORDER BY {order} LIMIT ? OFFSET ?", [limit, offset])
+        if (found := _found(con, job)) is None:
+            return []
+        rows, order = found
+        cur = con.execute(f"SELECT * FROM {rows} ORDER BY {order} LIMIT ? OFFSET ?", [limit, offset])
         names = [d[0] for d in cur.description]
-        return [dict(zip(names, row, strict=True)) for row in cur.fetchall()]
+        return [_file_json(r["fs"], r) | {"owner": r["owner"]}
+                for r in (dict(zip(names, row, strict=True)) for row in cur.fetchall())]
 
 
-def all_parts(job: SearchJob) -> list[Path]:
-    return sorted(job_dir(job.id).glob("part-*.parquet"))
+# A page's times (index.iso_from_epoch), in SQL: seconds, and microseconds if there are any.
+_TIME = """replace(strftime(make_timestamp(round({t} * 1e6)::BIGINT), '%Y-%m-%dT%H:%M:%S.%fZ'), '.000000Z', 'Z')"""
+
+
+def write_csv(job: SearchJob, columns: list[str]) -> Path | None:
+    """Everything a job found as a CSV file, made the first time it is asked for, with the columns and values a
+    page's CSV has (api/explore.py); None if there is nothing."""
+    out = job_dir(job.id) / "files.csv"
+    values = {"alloc": "alloc_bytes", "mtime": _TIME.format(t="mtime"), "atime": _TIME.format(t="atime")}
+    with duckdb.connect() as con:
+        if (found := _found(con, job)) is None:
+            return None
+        if not out.exists():
+            rows, order = found
+            select_ = ", ".join(f'{values[c]} AS "{c}"' if c in values else c for c in columns)
+            con.execute(f"COPY (SELECT {select_} FROM (SELECT * FROM {rows} ORDER BY {order})) "
+                        f"TO {_quote(str(out))} (HEADER, DELIMITER ',')")
+    return out
 
 
 def job_json(session: Session, job: SearchJob) -> dict:

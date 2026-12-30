@@ -63,11 +63,13 @@ request ID, which is also the `X-Request-ID` of the response a person saw ([Logs
 | --- | --- | --- |
 | A total looks wrong | | `pinax check SNAPSHOT_ID` compares every directory with `fs-inventory rollup` and lists any difference ([Checking a filesystem's numbers](DEPLOYMENT.md#checking-a-filesystems-numbers)) |
 | Size and space on disk differ a lot | Compressed or sparse files use less space than their size; many small files use more | Both are right; reports show both where they differ |
+| A lab is charged for more than the age map shows, or a cleanup plan's folder that was deleted is still *to do* | The latest scan could not read the folder, so it counts at the size last known | Give the scanning account read access (*Storage health* lists the folders); the next scan sets it right |
+| A price or free tier is refused: a month *is closed* | It would apply in a month whose charges are final | Start it after that month, or reopen the month on *Chargeback* first |
 | A folder is smaller than `du` says | Hard links are counted once, at their first link by path | The age map's panel says what a folder's extra links hold |
 | Access times look wrong | Many filesystems do not record access times reliably (`noatime`, `relatime`) | Rely on *Last change*; show access only where the filesystem records it |
 | History has no forecast | A forecast needs six scans over eight weeks, after any step (a project moved in or out) | It appears as scans accumulate |
 | *Capacity* has no fill date | At its trend the filesystem does not fill within three years, or a larger capacity is scheduled before it would | The earliest date at the fast end of the trend's range is still shown |
-| A past month's charge changed | A price, a free tier, or a folder's owner was changed back to before that month | Each change is in the audit log; statements already sent are not changed by Pinax ([Charges and statements](DEPLOYMENT.md#charges-and-statements)) |
+| A past month's charge changed | The month was not closed, and a price or free tier was changed from a day in it or before, or a scan of it was ingested late | Close each month on *Chargeback* when its scans are in: its charges are then final. Each change is in the audit log ([Charges and statements](DEPLOYMENT.md#charges-and-statements)) |
 
 ## Pages and queries
 
