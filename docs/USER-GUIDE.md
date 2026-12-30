@@ -206,8 +206,9 @@ scans show what was done. A PI or delegate adds a folder from its panel on the a
 
 After each scan, each folder is:
 
-- **Done**, once it is gone (or, for a move or compression, smaller), with what it freed and saves a month.
-- **Partly done**, when some of it is gone.
+- **Done**, once it is gone, with what it freed and saves a month. A folder to compress is also done once it has freed
+  nine tenths of its estimate.
+- **Partly done**, when it is smaller than when it was added, but not done.
 - **Moved?**, when it is no longer at its path but a folder with the same inode is somewhere else: it was renamed or
   moved, so nothing was freed. *It moved there* makes the plan follow it; *It is not the same folder* says it was not.
 - **To do**, with what it would save.

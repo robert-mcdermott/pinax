@@ -194,8 +194,8 @@ const scenes = {
     await scrollTo('Split by', 'label');
   },
   async 'cleanup-plan'() { await open('rdasgupta', '#/plans'); },
-  async 'plan-suggestions'() {
-    await open('rdasgupta', '#/plans');
+  async 'plan-suggestions'() {  // a lab with folders that would free a gigabyte or more
+    await open('afujimoto', '#/plans');
     await scrollTo('Suggestions');
   },
   async collections() { await open('afujimoto', `#/collections?${facts.collection}`); },
