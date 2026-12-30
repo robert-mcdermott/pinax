@@ -73,5 +73,6 @@ def folder_stat_json(s: FolderStat | None) -> dict | None:
         "snapshot_id": s.snapshot_id, "taken_at": iso(s.taken_at), "bytes": s.bytes, "alloc_bytes": s.alloc_bytes,
         "files": s.files, "dirs": s.dirs, "cold_bytes": s.cold_bytes, "mean_age_days": s.mean_age_days,
         "newest": iso(s.newest_mtime), "oldest": iso(s.oldest_mtime), "incomplete": s.incomplete,
+        "unread_bytes": s.unread_bytes,
         "age_bytes": s.age_bytes, "cat_bytes": s.cat_bytes,
     }

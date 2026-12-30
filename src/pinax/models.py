@@ -161,6 +161,21 @@ class Capacity(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class ClosedMonth(Base):
+    """A month whose charges are final (charges.close_month): every lab's and department's, as they were worked out
+    when an administrator closed it, whatever changes since. Taken away only by reopening the month."""
+
+    __tablename__ = "closed_month"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    month: Mapped[str] = mapped_column(String(7), unique=True)  # YYYY-MM
+    closed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    closed_by_id: Mapped[int | None] = mapped_column(ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    charges: Mapped[dict[str, Any]] = mapped_column(JSON)  # as charges.monthly_charges returned them
+
+    closed_by: Mapped["User | None"] = relationship()
+
+
 class LabFolder(Base):
     """A top-level folder of a filesystem, owned by exactly one lab or department."""
 
@@ -385,8 +400,23 @@ class FolderStat(Base):
     newest_mtime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     oldest_mtime: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     incomplete: Mapped[int] = mapped_column(BigInteger, default=0)
+    # Last known of what the scan could not read in it, beyond `bytes` (unread.py): charged, and not taken as gone.
+    unread_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     age_bytes: Mapped[list[int]] = mapped_column(JSON, default=list)  # bytes per age bucket (mtime)
     cat_bytes: Mapped[dict[str, int]] = mapped_column(JSON, default=dict)  # bytes per file category
+
+
+class UnreadFolder(Base):
+    """A folder (or file) a scan could not read, and what the scans before it knew of it beyond what this one counted
+    (unread.py). Kept with the scan, so the next one knows it too, however long it stays unreadable."""
+
+    __tablename__ = "unread_folder"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    snapshot_id: Mapped[int] = mapped_column(ForeignKey("snapshot.id", ondelete="CASCADE"), index=True)
+    path: Mapped[str] = mapped_column(String(4096))  # as the index has it
+    bytes: Mapped[int] = mapped_column(BigInteger)
+    seen_at: Mapped[datetime] = mapped_column(DateTime)  # the scan it was last read in
 
 
 class MarkedFolder(Base):
@@ -427,6 +457,7 @@ class MarkedFolderStat(Base):
     cold_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     mean_age_days: Mapped[float | None] = mapped_column(Float, nullable=True)
     age_bytes: Mapped[list[int]] = mapped_column(JSON, default=list)
+    unread_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")  # as FolderStat's
 
 
 class CleanupItem(Base):

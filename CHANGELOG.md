@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased
+
+Fixes for five faults found in a review before the pilot: pages that failed on sites with more than eight
+filesystems, charges and cleanup plans that took a folder a scan could not read as empty, past months' charges that
+were called final and could still change, a sign-in lockout that attempts made together got past, and searches in the
+background that named the wrong filesystem.
+
+Upgrading from 0.14.0: back the catalog up ([Backups](docs/DEPLOYMENT.md#backups)), install the new version, and
+restart Pinax ([Upgrading](docs/DEPLOYMENT.md#upgrading)).
+- **The catalog has one migration**, `0008` (closed months, and what scans could not read), which Pinax applies when
+  it starts; with `PINAX_DB_AUTO_UPGRADE=false` it refuses to start until `pinax db upgrade` has applied it. The
+  snapshot indexes are unchanged.
+- **Past months are open until you close them.** Close the months already billed on *Chargeback*, after checking each
+  against the statement sent. Until then their statements say `open` where they said `final`, and their files are
+  named `pinax-charges-YYYY-MM-open.csv`.
+- **Scans already ingested are not looked at again** for folders they could not read. If *Storage health* shows some,
+  `pinax rebuild SNAPSHOT_ID` does so for a snapshot whose scan is kept, before you close its month; rebuild the
+  earliest first.
+- **Scripts that read a background search's CSV** (`/api/files/jobs/{id}/csv`) find the columns of *Find files*' CSV:
+  `fs` first, `alloc` for `alloc_bytes`, times in ISO 8601 rather than seconds, and `owner`; `name` and `name_flags`
+  are gone. The chargeback statement has a new last column, `unread_bytes`.
+- No new settings or dependencies.
+
+### Added
+
+- **Closing a month** on *Chargeback*, for storage administrators: its charges and statement are kept as they are and
+  are final, for labs and finance, whatever changes later. A price or free tier that would apply in a closed month is
+  refused. A month can be reopened; both are audited. *Storage charges* marks past months not closed yet.
+
+### Fixed
+
+- **More than eight filesystems**, or many people at once on different scans: pages over every filesystem failed
+  with an error, for administrators and for people whose labs have folders on that many, because an index was closed
+  while a request was still using it. An index in use now stays open until the last request is done with it.
+- **A folder a scan could not read is not empty.** Its lab was charged nothing for it, and a cleanup plan said it was
+  done, its space freed. It now counts at the size last known, until a scan reads it again, and *Storage charges*,
+  *Chargeback*, *Cleanup plans*, and the statement say so. A scan that could not read the filesystem's root is refused.
+- **Failed sign-ins made at the same moment** were counted as one, so any number of passwords could be tried
+  together before an account locked. Each attempt is now counted before its password is checked.
+- **Background searches over several filesystems** showed every file on the first one. Each file now has its own
+  filesystem and its owner's name, and the CSV has the columns and values *Find files*' has.
+- **Owners' names in *Find files*** over several filesystems are each filesystem's own, where an account number
+  belongs to different people.
+
 ## 0.14.0 (2026-11-02)
 
 Fourteenth release (wave 14, "load"): many people at once, measured and fixed, and file categories a site defines.

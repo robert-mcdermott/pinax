@@ -8,6 +8,8 @@ version 6). With each new scan of its filesystem, ingest looks for every marked 
 - at its path: `here`, and its totals are recorded for that scan;
 - else at another path with the same inode, since a rename or a move within the filesystem keeps it: `moved`,
   offered to a person as a move rather than applied, because a deleted directory's inode can be given to a new one;
+- else, inside a folder the scan could not read (unread.py): not seen. It stays as it was, and nothing is recorded
+  for that scan, so its last totals hold;
 - else `gone`.
 
 A marked folder's totals are kept for every scan from the one it was marked in (and for the snapshots still kept
@@ -15,10 +17,11 @@ in full before it), so its history outlasts the snapshots' indexes, as folder hi
 Nothing here reads or changes the storage: only scans.
 """
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .index import SnapshotIndex, Stats
+from . import unread
+from .index import SnapshotIndex, Stats, folders_above
 from .models import AuditEvent, Filesystem, MarkedFolder, MarkedFolderStat, Snapshot, SnapshotStatus, User
 
 HERE, MOVED, GONE = "here", "moved", "gone"
@@ -37,8 +40,14 @@ def _totals(row: dict, ref_day: float, cold_from: int) -> dict:
             "age_bytes": j["age_bytes"]}
 
 
-def _record(session: Session, mark: MarkedFolder, snap: Snapshot, totals: dict | None) -> None:
-    """A marked folder's totals in a scan (None: not at its path then), replacing any recorded before."""
+def size(stat: MarkedFolderStat) -> int:
+    """A marked folder's size in a scan, with what was last known of anything in it the scan could not read."""
+    return stat.bytes + stat.unread_bytes
+
+
+def _record(session: Session, mark: MarkedFolder, snap: Snapshot, totals: dict | None, missing: int = 0) -> None:
+    """A marked folder's totals in a scan (None: not at its path then), and what is known of what that scan could not
+    read in it, replacing any recorded before."""
     row = session.scalar(select(MarkedFolderStat).where(MarkedFolderStat.mark_id == mark.id,
                                                         MarkedFolderStat.snapshot_id == snap.id))
     if row is None:
@@ -46,23 +55,39 @@ def _record(session: Session, mark: MarkedFolder, snap: Snapshot, totals: dict |
         session.add(row)
     row.taken_at = snap.started_at
     row.present = totals is not None
+    row.unread_bytes = missing
     for k, v in (totals or {"bytes": 0, "alloc_bytes": 0, "files": 0, "dirs": 0, "cold_bytes": 0,
                             "mean_age_days": None, "age_bytes": []}).items():
         setattr(row, k, v)
 
 
-def follow(session: Session, snap: Snapshot, idx: SnapshotIndex, *, latest: bool, cold_from: int) -> None:
+def _there_before(session: Session, mark: MarkedFolder) -> bool:
+    """Whether a marked folder was at its path in the last scan that has its totals."""
+    return bool(session.scalar(select(MarkedFolderStat.present).where(MarkedFolderStat.mark_id == mark.id)
+                               .order_by(MarkedFolderStat.taken_at.desc()).limit(1)))
+
+
+def follow(session: Session, snap: Snapshot, idx: SnapshotIndex, *, latest: bool, cold_from: int,
+           missing: list[unread.Unread]) -> None:
     """At ingest: find every marked folder of the scan's filesystem in it, and record its totals. Only the
-    filesystem's latest scan changes where a mark is (an older scan found late only adds to its history)."""
+    filesystem's latest scan changes where a mark is (an older scan found late only adds to its history). `missing`
+    is what the scan could not read: a marked folder in it has not gone, only not been seen."""
     marks = session.scalars(select(MarkedFolder).where(MarkedFolder.filesystem_id == snap.filesystem_id)).all()
     if not marks:
         return
     found = idx.nodes([m.path for m in marks])
-    missing = [m for m in marks if m.path not in found]
-    elsewhere = idx.paths_of([(m.dev, m.ino) for m in missing if m.ino is not None and m.dev is not None])
+    lost = [m for m in marks if m.path not in found]
+    elsewhere = idx.paths_of([(m.dev, m.ino) for m in lost if m.ino is not None and m.dev is not None])
+    closed, kept = {u.path for u in missing}, unread.by_folder(missing)
     for m in marks:
         row = found.get(m.path)
-        _record(session, m, snap, _totals(row, idx.ref_day, cold_from) if row else None)
+        if row is None and (m.dev, m.ino) not in elsewhere and not closed.isdisjoint([m.path, *folders_above(m.path)]):
+            session.execute(delete(MarkedFolderStat).where(MarkedFolderStat.mark_id == m.id,
+                                                           MarkedFolderStat.snapshot_id == snap.id))
+            if latest and m.status == GONE and _there_before(session, m):  # said by 0.14.0, of a folder not seen
+                m.status = HERE
+            continue
+        _record(session, m, snap, _totals(row, idx.ref_day, cold_from) if row else None, kept.get(m.path, 0) if row else 0)
         if not latest:
             continue
         if row is not None:
@@ -104,7 +129,8 @@ def mark_folder(session: Session, fs: Filesystem, path: str, *, cold_from: int) 
         idx = indexes.get(snap)
         here = idx.nodes([path]).get(path)
         if here is not None or snap is latest:
-            _record(session, mark, snap, _totals(here, idx.ref_day, cold_from) if here else None)
+            _record(session, mark, snap, _totals(here, idx.ref_day, cold_from) if here else None,
+                    unread.within(session, snap, path))
     session.flush()
     return mark
 
@@ -131,7 +157,7 @@ def accept_move(session: Session, actor: User | None, mark: MarkedFolder, *, col
     idx = indexes.get(snap)
     row = idx.nodes([mark.path]).get(mark.path)
     if row is not None:
-        _record(session, mark, snap, _totals(row, idx.ref_day, cold_from))
+        _record(session, mark, snap, _totals(row, idx.ref_day, cold_from), unread.within(session, snap, mark.path))
         mark.seen_snapshot_id = snap.id
     session.flush()
     return mark
@@ -154,4 +180,4 @@ def history(session: Session, mark: MarkedFolder) -> list[dict]:
                            .order_by(MarkedFolderStat.taken_at)).all()
     return [{"snapshot": r.snapshot_id, "taken_at": r.taken_at, "present": r.present, "bytes": r.bytes,
              "alloc_bytes": r.alloc_bytes, "files": r.files, "dirs": r.dirs, "cold_bytes": r.cold_bytes,
-             "mean_age_days": r.mean_age_days, "age_bytes": r.age_bytes} for r in rows]
+             "unread_bytes": r.unread_bytes, "mean_age_days": r.mean_age_days, "age_bytes": r.age_bytes} for r in rows]

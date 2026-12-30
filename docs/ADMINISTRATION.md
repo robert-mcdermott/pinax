@@ -233,8 +233,8 @@ auditors and finance read them:
 
 ![Costs](images/costs-light.webp "Costs: Fast's price fell on the 16th; every lab has a terabyte free, departments none, and the Lindqvist Lab its own 5 TB.")
 
-Charges are for the files' size. A change that reaches back before this month changes past months' charges; every
-change is audited ([Charges and statements](DEPLOYMENT.md#charges-and-statements)).
+Charges are for the files' size. A change that reaches back before this month changes the charges of past months that
+are not closed, and is refused if it reaches one that is ([Chargeback](#chargeback)); every change is audited ([Charges and statements](DEPLOYMENT.md#charges-and-statements)).
 
 ## Chargeback
 
@@ -244,7 +244,13 @@ at its trend.
 
 ![Chargeback](images/chargeback-light.webp "Chargeback for last month: every lab's charge, the totals by filesystem, and the unbilled storage.")
 
-This month's figures are estimates until the month ends; send statements for months that are over.
+This month's figures are estimates until the month ends. When it is over and its scans are all ingested, a storage
+administrator closes it with **Close month**: its charges are then final, for labs and for finance, and stay as they
+were whatever changes later. Send statements for months that are closed; the statement's `status` says so. **Reopen
+month** takes a close back, to correct a mistake. Both are in the [audit log](#the-audit-log).
+
+If scans could not read some of the labs' folders, the page says how much is charged at the size last known. Give the
+scanning account access to them ([Storage health](#storage-health) lists them) before closing the month.
 
 ## Tags
 

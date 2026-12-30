@@ -546,6 +546,10 @@ def build_index(
     root_rows = con.execute("SELECT count(*) FROM s.dirbase WHERE depth = 0").fetchone()[0]
     if root_rows != 1:
         raise BuildError(f"expected one root directory row, found {root_rows}")
+    root_error, listed = con.execute("SELECT error, dir_entries FROM s.dirbase WHERE depth = 0").fetchone()
+    if root_error is not None and listed is None:  # nothing in it: every folder would look deleted
+        raise BuildError(f"the scan could not read {root} ({root_error}), so there is nothing in it; give the scanning "
+                         "account access, and scan again")
 
     use_threads(all_threads)
 

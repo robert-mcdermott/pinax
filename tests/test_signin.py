@@ -160,6 +160,66 @@ def test_repeated_failures_lock_the_account(local):
     assert _user("ada").failed_logins == 0
 
 
+def _together(client, passwords: list[str], username: str = "ada") -> list[int]:
+    """Sign in with each password at the same moment, and the status each gets."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    ready = Barrier(len(passwords))
+
+    def attempt(password: str) -> int:
+        ready.wait(30)
+        return _login(client, username, password).status_code
+
+    with ThreadPoolExecutor(len(passwords)) as pool:
+        return list(pool.map(attempt, passwords))
+
+
+@pytest.fixture
+def checked(local, monkeypatch) -> list[str]:
+    """The passwords compared with a person's own, as attempts are made (not those only taking as long)."""
+    from pinax import signin
+
+    seen, real = [], signin.verify_password
+
+    def verify(password: str, stored: str | None) -> bool:
+        if stored != signin._DUMMY:
+            seen.append(password)
+        return real(password, stored)
+
+    monkeypatch.setattr(signin, "verify_password", verify)
+    return seen
+
+
+def test_guesses_made_together_are_all_counted(local, checked):
+    """Sent at once, no more guesses are checked than one after another: each is counted before its password is."""
+    assert _together(local, [f"guess {i}" for i in range(20)]) == [401] * 20
+    assert len(checked) == 5
+    ada = _user("ada")
+    assert ada.locked_until is not None and ada.failed_logins == 0
+    assert len(_events("auth.locked")) == 1
+    failed = [detail for _, _, detail in _events("auth.sign_in_failed")]
+    assert sorted(d.get("failures", d["reason"]) for d in failed if d["reason"] != "locked") == [1, 2, 3, 4, 5]
+    assert sum(d["reason"] == "locked" for d in failed) == 15
+    assert _login(local, "ada", ADA_PASSWORD).status_code == 401  # locked, even with the right password
+
+
+def test_a_few_guesses_made_together_add_up(local, checked):
+    assert _together(local, [f"guess {i}" for i in range(4)]) == [401] * 4
+    assert _user("ada").failed_logins == 4 and _user("ada").locked_until is None
+
+
+def test_the_right_password_among_guesses(local, checked):
+    """Someone signing in while others guess gets in, even as the attempt that would have locked the account."""
+    assert _together(local, ["guess 1", "guess 2", ADA_PASSWORD, "guess 3"]).count(200) == 1
+    assert _user("ada").locked_until is None and not _events("auth.locked")
+    for i in range(4 - _user("ada").failed_logins):
+        assert _login(local, "ada", f"guess {i}").status_code == 401
+    assert _user("ada").failed_logins == 4
+    assert _login(local, "ada", ADA_PASSWORD).status_code == 200  # the fifth attempt
+    assert _user("ada").failed_logins == 0 and _user("ada").locked_until is None and not _events("auth.locked")
+
+
 def test_sessions_expire(local):
     from pinax.db import session_scope
     from pinax.models import LoginSession

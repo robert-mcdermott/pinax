@@ -350,7 +350,7 @@ def test_the_statement_for_finance(members):
     sept = members.get("/api/admin/costs/charges", params={"month": "2026-09"}).json()
     r = members.get("/api/admin/costs/charges", params={"month": "2026-09", "fmt": "csv"})
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
-    assert r.headers["content-disposition"] == 'attachment; filename="pinax-charges-2026-09.csv"'
+    assert r.headers["content-disposition"] == 'attachment; filename="pinax-charges-2026-09-open.csv"'
     rows = list(csv.DictReader(io.StringIO(r.text)))
     lines = {(x["lab"]["slug"], f["fs"]): f for x in sept["labs"] for f in x["filesystems"]}
     billed = [row for row in rows if row["lab"]]
@@ -358,7 +358,7 @@ def test_the_statement_for_finance(members):
     for row in billed:
         line = lines[row["lab"], row["filesystem"]]
         assert row["charge"] == line["charge"] and int(row["average_bytes"]) == line["size"]
-        assert row["status"] == "final" and row["currency"] == "USD"
+        assert row["status"] == "open" and row["currency"] == "USD"  # over, and not closed (see below)
     assert sum(Decimal(row["charge"]) for row in rows) == Decimal(sept["total"])
     alpha = next(row for row in billed if row["lab"] == "alpha" and row["filesystem"] == "fast")
     assert alpha["unit"] == "TB" and Decimal(alpha["average"]) * TB == int(alpha["average_bytes"])
@@ -372,6 +372,150 @@ def test_the_statement_for_finance(members):
     assert {row["status"] for row in csv.DictReader(io.StringIO(oct_.text))} == {"estimate"}
     login(members, "ada")
     assert members.get("/api/admin/costs/charges", params={"fmt": "csv"}).status_code == 403
+
+
+# ---------- Closing a month ----------
+
+def _close(client, month: str, method: str = "POST"):
+    return client.request(method, f"/api/admin/costs/closed/{month}")
+
+
+def _september(client, fmt: str = "json"):
+    r = client.get("/api/admin/costs/charges", params={"month": "2026-09", "fmt": fmt})
+    assert r.status_code == 200
+    return r if fmt == "csv" else {k: v for k, v in r.json().items() if k != "months"}
+
+
+def _reach_back() -> None:
+    """What reaches back into September: a scan loaded late, a department made a lab, a filesystem no longer in use."""
+    from pinax.db import session_scope
+    from pinax.models import Filesystem, FolderStat, Lab, LabKind, Snapshot
+
+    with session_scope() as s:
+        fast = s.scalar(select(Filesystem).where(Filesystem.slug == "fast"))
+        late = Snapshot(filesystem_id=fast.id, scan_id="late", scan_dir="/x", started_at=datetime(2026, 9, 8), status="ready")
+        s.add(late)
+        s.flush()
+        s.add_all([FolderStat(snapshot_id=late.id, filesystem_id=fast.id, folder=f, taken_at=late.started_at, bytes=50 * TB)
+                   for f in ("alpha_lab", "core_seq", "orphans")])
+        s.scalar(select(Lab).where(Lab.slug == "core")).kind = LabKind.LAB
+        s.scalar(select(Filesystem).where(Filesystem.slug == "secure")).active = False
+
+
+def test_a_closed_month_does_not_change(members):
+    """Its charges are final: whatever changes later, every page and the statement stay as they were."""
+    import csv
+    import io
+
+    login(members, "ivy")
+    before = _september(members)
+    assert before["status"] == "open" and before["closed_at"] is None and not before["estimated"]
+    r = _close(members, "2026-09")
+    assert r.status_code == 200, r.text
+    closed = {"status": "final", "closed_at": "2026-10-10T12:00:00Z", "closed_by": "Ivy"}
+    assert r.json() == {"month": "2026-09", **closed}
+    assert _september(members) == {**before, **closed}
+    statement = _september(members, "csv")
+    assert statement.headers["content-disposition"] == 'attachment; filename="pinax-charges-2026-09.csv"'
+    assert {row["status"] for row in csv.DictReader(io.StringIO(statement.text))} == {"final"}
+    mine = _mine(members, "ada", month="2026-09").json()
+    assert mine["status"] == "final" and mine["closed_by"] == "Ivy"
+
+    _reach_back()
+    login(members, "ivy")
+    assert _september(members) == {**before, **closed}
+    assert _september(members, "csv").text == statement.text
+    again = _mine(members, "ada", month="2026-09").json()
+    assert (again["labs"][0]["filesystems"], again["total"]) == (mine["labs"][0]["filesystems"], mine["total"])
+    assert _mine(members, "ada", month="2026-9").json()["total"] == mine["total"]  # the same month, written otherwise
+    history = {h["month"]: h for h in _mine(members, "ada").json()["labs"][0]["history"]}
+    assert (history["2026-09"]["status"], history["2026-09"]["total"]) == ("final", mine["labs"][0]["total"])
+    assert (history["2026-10"]["status"], history["2026-08"]["status"]) == ("estimate", "open")
+
+
+def test_an_open_month_still_changes(members):
+    """What closing is for: until then, the same changes do reach back."""
+    login(members, "ivy")
+    before = _september(members)
+    _reach_back()
+    after = _september(members)
+    assert after["status"] == "open" and after["total"] != before["total"]
+
+
+def test_reopening_a_month(members):
+    from pinax.db import session_scope
+    from pinax.models import AuditEvent
+
+    login(members, "ivy")
+    before = _september(members)
+    assert _close(members, "2026-09").status_code == 200
+    assert _close(members, "2026-09").status_code == 409  # already closed
+    _reach_back()
+    r = _close(members, "2026-09", "DELETE")
+    assert r.status_code == 200 and r.json() == {"month": "2026-09", "status": "open", "closed_at": None, "closed_by": None}
+    now = _september(members)
+    assert now["status"] == "open" and now["total"] != before["total"]
+    assert _close(members, "2026-09", "DELETE").status_code == 404
+    with session_scope() as s:
+        events = [(e.action, e.summary, e.detail["total"]) for e in
+                  s.scalars(select(AuditEvent).where(AuditEvent.action.like("cost.month_%")).order_by(AuditEvent.id))]
+    assert events == [("cost.month_closed", f"Closed September 2026 at {before['total']} USD", before["total"]),
+                      ("cost.month_reopened", f"Reopened September 2026, closed at {before['total']} USD", before["total"])]
+
+
+def test_which_months_may_be_closed_and_by_whom(members):
+    login(members, "ivy")
+    for month, code in (("2026-10", 409), ("2026-11", 409), ("2026-07", 409), ("September", 422)):
+        assert _close(members, month).status_code == code, month  # not over, not begun, before the first scan
+    login(members, "ada")
+    assert _close(members, "2026-09").status_code == 403 and _close(members, "2026-09", "DELETE").status_code == 403
+
+
+def test_prices_do_not_change_under_a_closed_month(members):
+    """A price or free tier that would apply in a closed month is refused, naming the month, so that the Costs page
+    and the statement do not disagree. One that applies only before or after it is taken."""
+    login(members, "ivy")
+    schedule = next(f for f in members.get("/api/admin/costs").json()["filesystems"] if f["fs"] == "fast")
+    assert _close(members, "2026-09").status_code == 200
+
+    def add(what: str, fs: str = "fast", **body) -> int:
+        r = members.post(f"/api/admin/costs/{fs}/{what}", json=body)
+        assert r.status_code != 409 or "September 2026 is closed" in r.json()["detail"], r.text
+        return r.status_code
+
+    def remove(what: str, id_: int) -> int:
+        return members.delete(f"/api/admin/costs/fast/{what}/{id_}").status_code
+
+    price = {p["starts"]: p["id"] for p in schedule["prices"]}
+    assert add("prices", starts="2026-09-20", price="40") == 409
+    assert add("prices", starts="2026-08-10", price="40") == 409  # it would apply until 16 September
+    assert add("prices", starts="2026-10-01", price="40") == 200
+    assert add("prices", starts="2025-06-01", price="20") == 200  # until 1 January
+    assert remove("prices", price["2026-09-16"]) == 409 and remove("prices", price["2026-01-01"]) == 409
+    assert add("prices", fs="secure", starts="2026-09-01", price="5") == 409  # it had storage there, not charged
+
+    assert add("free-tiers", starts="2026-09-05", amount="9", kind="lab") == 409
+    assert add("free-tiers", starts="2026-09-05", amount="9", lab="beta") == 409
+    assert add("free-tiers", starts="2026-10-01", amount="9", kind="lab") == 200
+    assert add("free-tiers", starts="2026-10-05", amount="9", lab="beta") == 200
+    alpha = next(e for e in schedule["exceptions"] if e["lab"]["slug"] == "alpha")
+    assert [remove("free-tiers", t["id"]) for t in alpha["history"]] == [409, 409]
+
+    assert _close(members, "2026-09", "DELETE").status_code == 200
+    assert add("prices", starts="2026-09-20", price="40") == 200
+
+
+def test_a_filesystem_added_after_a_month_was_closed_can_be_priced_from_any_day(members):
+    """It had no storage in the closed month, so no charge in it could differ."""
+    from pinax.db import session_scope
+    from pinax.models import Filesystem
+
+    login(members, "ivy")
+    assert _close(members, "2026-09").status_code == 200
+    with session_scope() as s:
+        s.add(Filesystem(slug="new", name="New", root="/research/new"))
+    r = members.post("/api/admin/costs/new/prices", json={"starts": "2026-01-01", "price": "9"})
+    assert r.status_code == 200, r.text
 
 
 @pytest.mark.parametrize("today", [datetime(2026, 10, 27, 12), datetime(2027, 1, 5)], ids=["October", "January"])

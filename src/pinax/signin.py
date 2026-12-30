@@ -9,7 +9,9 @@
   the person signs out, when it expires (SESSION_HOURS after signing in), and when the person is deactivated or
   their password is set or changed (other sessions only, for a change they make themselves).
 - LOGIN_MAX_FAILURES failed sign-ins in a row lock the account for LOGIN_LOCKOUT_MINUTES; setting a temporary
-  password unlocks it. A failure says the same whatever went wrong, and takes as long for an unknown username.
+  password unlocks it. Each attempt counts as a failure from before its password is checked until it proves right,
+  so that attempts made together are no more than those made in turn. A failure says the same whatever went wrong,
+  and takes as long for an unknown username.
 - Every sign-in, failure, lock, sign-out, and password change is audited; passwords never are.
 - With sign-in through an identity provider, an emergency account (a storage administrator marked from the command
   line) signs in with a password at /auth/emergency when the provider fails (A12): a long password Pinax makes, the
@@ -23,9 +25,9 @@ import hashlib
 import hmac
 import logging
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
@@ -158,6 +160,29 @@ def end_session(session: Session, token: str | None) -> LoginSession | None:
 
 # ---------- Signing in and passwords ----------
 
+def _count_attempt(session: Session, user: User, settings: Settings, now: datetime) -> int | None:
+    """Count an attempt to sign in as a failure, before its password is checked, and return how many there have been
+    in a row; None if the account is locked, so this one may not be checked. The attempt that reaches the limit
+    locks the account, and the count starts again. It is one statement, so that attempts at the same moment, in this
+    process or another, each count; a sign-in that succeeds takes it back (`_forget_attempts`)."""
+    most = settings.login_max_failures
+    count = func.coalesce(User.failed_logins, 0) + 1
+    left = session.execute(
+        update(User).where(User.id == user.id, or_(User.locked_until.is_(None), User.locked_until <= now))
+        .values(failed_logins=case((count >= most, 0), else_=count),
+                locked_until=case((count >= most, now + timedelta(minutes=settings.login_lockout_minutes)),
+                                  else_=User.locked_until))
+        .returning(User.failed_logins), execution_options={"synchronize_session": False}).scalar()
+    session.commit()  # before the slow part, which other attempts do not wait for
+    return left if left is None else left or most
+
+
+def _forget_attempts(session: Session, user: User, now: datetime) -> None:
+    session.execute(update(User).where(User.id == user.id).values(failed_logins=0, locked_until=None, last_login_at=now),
+                    execution_options={"synchronize_session": False})
+    session.refresh(user)
+
+
 def sign_in(session: Session, username: str, password: str, address: str = "", *,
             emergency: bool = False) -> tuple[User, str]:
     """Check a username and password; returns the person and a new session's token, or raises SignInError with the
@@ -177,25 +202,23 @@ def sign_in(session: Session, username: str, password: str, address: str = "", *
         _warn(emergency, "Failed emergency sign-in as %r from %s", username.strip()[:64], address)
         session.commit()
         raise SignInError(FAILED, 401)
-    if user.locked_until and user.locked_until > now:
+    failures = _count_attempt(session, user, settings, now)
+    if failures is None:
         verify_password(password, _DUMMY)
         audit(session, failed, f"Failed {kind} as {user.username}: locked", user, address=address, reason="locked")
         _warn(emergency, "Failed emergency sign-in as %s from %s: locked", user.username, address)
         session.commit()
         raise SignInError(FAILED, 401)
     if not verify_password(password, user.password_hash):
-        user.failed_logins = (user.failed_logins or 0) + 1
         audit(session, failed, f"Failed {kind} as {user.username}", user, address=address,
-               reason="wrong password", failures=user.failed_logins)
+               reason="wrong password", failures=failures)
         _warn(emergency, "Failed emergency sign-in as %s from %s: wrong password", user.username, address)
-        if user.failed_logins >= settings.login_max_failures:
-            user.locked_until = now + timedelta(minutes=settings.login_lockout_minutes)
-            user.failed_logins = 0
+        if failures == settings.login_max_failures:  # this attempt locked it
             audit(session, "auth.locked", f"{user.display_name} locked for {settings.login_lockout_minutes} minutes "
                    f"after {settings.login_max_failures} failed sign-ins", user, address=address)
         session.commit()
         raise SignInError(FAILED, 401)
-    user.failed_logins, user.locked_until, user.last_login_at = 0, None, now
+    _forget_attempts(session, user, now)
     if emergency:
         token = start_session(session, user, address, hours=EMERGENCY_SESSION_HOURS)
         audit(session, "auth.emergency_signed_in", f"{user.display_name} signed in with the emergency sign-in", user,

@@ -96,6 +96,12 @@ def child_range(path: str) -> tuple[str, str]:
     return prefix, prefix[:-1] + "0"  # "0" sorts right after "/"
 
 
+def folders_above(path: str) -> list[str]:
+    """The folders around `path`, the nearest first."""
+    parts = path.split("/")
+    return ["/".join(parts[:i]) for i in range(len(parts) - 1, 1, -1)]
+
+
 def escape_like(s: str) -> str:
     return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -338,6 +344,28 @@ class SnapshotIndex:
                                   [*self.row_keys, "dev", "ino"]):
                 out[row["path"]] = row
         return out
+
+    def unread(self) -> list[tuple[str, int]]:
+        """What this scan failed to read, the outermost only, each with the bytes it counted in it all the same: folders
+        it could not open or list to the end, and folders and files it could list but not look at (a folder all of
+        whose entries are so is one itself: on Linux, one with read permission but not execute). Not a mount point it
+        did not enter, or a folder reached twice."""
+        found = {p: int(b) for p, b in self._raw(
+            "SELECT path, bytes FROM dirs WHERE error IS NOT NULL AND NOT starts_with(error, 'revisit')", [])}
+        found |= {p: 0 for (p,) in self._raw("""
+            WITH e AS (SELECT DISTINCT path, regexp_replace(path, '/[^/]*$', '') AS parent FROM errors
+                       WHERE op = 'stat' AND path NOT IN (SELECT path FROM dirs))
+            SELECT DISTINCT CASE WHEN d.files = 0 AND d.dirs = 0 THEN d.path ELSE e.path END
+            FROM e LEFT JOIN dirs d ON d.path = e.parent AND d.depth > 0""", []) if p not in found}
+        return sorted((p, b) for p, b in found.items() if found.keys().isdisjoint(folders_above(p)))
+
+    def file_sizes(self, paths: list[str]) -> dict[str, int]:
+        """The sizes of the files at `paths` that are in this scan."""
+        src = self.file_sources({self.top_ids.get(self.top_of(p), 0) for p in paths})
+        if src is None:
+            return {}
+        return {p: int(b or 0) for p, b in self._raw(
+            f"SELECT path, size FROM {src} WHERE path IN (SELECT unnest(?::VARCHAR[]))", [paths])}
 
     def work_dirs(self, path: str, *, limit: int = 20) -> list[dict]:
         """Workflow working folders and package caches at or below `path`, the largest first, each with its totals
@@ -727,8 +755,8 @@ class SnapshotIndex:
 
     def files_to(self, path: str, out: Path, *, where: str = "", params: list | None = None, order: str = "size DESC",
                  direct_only: bool = False) -> tuple[int, int]:
-        """Every file `files` would find, written to the Parquet file `out` in order: for a search in the background
-        (jobs.py), which has no row limit. Returns how many files, and their bytes."""
+        """Every file `files` would find, with its owner's name, written to the Parquet file `out` in order: for a
+        search in the background (jobs.py), which has no row limit. Returns how many files, and their bytes."""
         src = self.file_sources(self.scope_tops(path))
         if src is None:
             return 0, 0
@@ -742,7 +770,9 @@ class SnapshotIndex:
             args.extend(params or [])
         quoted = "'" + str(out).replace("'", "''") + "'"
         with self._turn(path):
-            self._raw(f"COPY (SELECT {self.file_sql} FROM {src} WHERE {' AND '.join(cond)} ORDER BY {order}) "
+            self._raw(f"COPY (SELECT f.*, u.name AS owner FROM (SELECT {self.file_sql} FROM {src} WHERE "
+                      f"{' AND '.join(cond)}) f LEFT JOIN (SELECT uid, any_value(name) AS name FROM users "
+                      f"GROUP BY uid) u ON u.uid = f.uid ORDER BY {order}) "
                       f"TO {quoted} (FORMAT parquet, COMPRESSION zstd)", args)
             n, b = self._raw(f"SELECT count(*), coalesce(sum(size), 0) FROM read_parquet({quoted})", [])[0]
         return int(n), int(b)

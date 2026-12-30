@@ -349,7 +349,7 @@ refused by an older one: to go back to an older release, restore a backup made b
 | Snapshot index | about 56 bytes per file (56 GB per billion), times `PINAX_KEEP_SNAPSHOTS` (6), plus about 60 bytes per file new or removed since the scan before |
 | Building an index | free space for the new index beside the kept ones (it replaces the oldest only after the ingest), and while it builds, for a staged copy of the files and DuckDB's spill files: about 2–3 times an index in all |
 | Index build | about 1.2 seconds per million files on 10 cores (100 million in two minutes, a billion in about 20 minutes, measured on synthetic data); 8 GB of memory is enough, spilling beside the index beyond it, and more is no faster |
-| Query memory | `PINAX_QUERY_MEMORY_LIMIT` (8 GB) for every open index together, shared equally among up to 8, in the one web process: what their queries use at once and the blocks they keep. More memory left over for the operating system's page cache keeps indexes fast |
+| Query memory | `PINAX_QUERY_MEMORY_LIMIT` (8 GB) for every open index together, shared equally among them (up to 8 between requests; one request can need more, on a site with more filesystems), in the one web process: what their queries use at once and the blocks they keep. More memory left over for the operating system's page cache keeps indexes fast |
 | Long requests | Pinax stops a request after `PINAX_QUERY_TIMEOUT` (180 seconds), or when the browser leaves; the proxy in front must wait longer (oauth2-proxy's `upstream_timeout` is 5 minutes in `deploy/oauth2-proxy/pinax.cfg`, against its own default of 30 seconds; nginx's `proxy_read_timeout` is 60 seconds by default). `PINAX_WIDE_QUERIES` (2) searches of a whole filesystem run at once, each on every core ([Many people at once](#many-people-at-once)) |
 | Catalog | small: about one row per top-level folder per scan for history (2,000 folders scanned weekly add about 100,000 rows a year) |
 
@@ -511,12 +511,23 @@ copy works the other way too, from PostgreSQL into a new SQLite file (`--from` n
 Administrators set prices and free tiers on *Costs*; labs see their charges under *Storage charges*, and
 *Chargeback* has every lab's for a month, with a CSV statement for finance. Things to know when supporting them:
 
-- **Statements are worked out when asked, not stored.** A month is final once it has ended, but some changes
-  reach back into it: a price or free tier added or removed from a day in that month or before, and a scan dated
-  in that month that is ingested late. Moving a folder to another lab takes effect from that moment, so it does not
-  change past months. Download the CSV when you send it to finance, and keep it.
+- **A month's charges are final once a storage administrator closes it**, with *Close month* on *Chargeback*. Until
+  then they are worked out when asked, and some changes reach back into a month that is over: a price or free tier
+  added or removed from a day in that month or before, and a scan dated in that month that is ingested late. Moving
+  a folder to another lab takes effect from that moment, so it does not change past months. Close a month when its
+  scans are all ingested, then send its statement: from then on every page and the CSV show the charges kept at the
+  close, whatever changes later.
+- **Statements say what they are**, in their `status` column and their file's name: `estimate` for the month in
+  progress, `open` for one that is over and not closed, `final` for a closed one.
+- **Prices and free tiers cannot change under a closed month.** Adding or removing one that would apply in it is
+  refused; start it after the month, or reopen the month first. *Reopen month* works its charges out again, which may
+  then differ from the statement already sent. Closing and reopening are audited, with the month's total.
+- **Folders a scan could not read are charged at the size last known**, not as empty, until a scan reads them again
+  ([Troubleshooting](TROUBLESHOOTING.md)). *Storage charges* and *Chargeback* say how much of the storage that is, and
+  so does the statement's `unread_bytes`. A folder no scan has ever read is not charged. A scan that could not read
+  the filesystem's root is refused, and the scan before it stays in use.
 - **A lab's kind has no history.** Charges use whether a lab is a lab or a department now, so changing it changes
-  which free tier its past months had. *People and access* asks before the change.
+  which free tier its past months had, but for closed ones. *People and access* asks before the change.
 - **Ownership history starts with 0.5.0.** A folder that changed owner before the upgrade to 0.5.0 is charged to
   its current owner for earlier months.
 - **Deactivating a lab does not stop its charges.** Its folders stay mapped to it, so they are charged to it until
@@ -642,7 +653,7 @@ any use of the emergency sign-in.
 | Someone leaves | *Deactivate* them on their page: they cannot sign in, their sessions end, and their API tokens are revoked; a service token is no one's, so revoke it under *API tokens* when its service ends |
 | Entra ID is failing, and nobody can sign in | An emergency account signs in at `/auth/emergency`; or fix the settings on the server, or switch to local sign-in for a while ([When Entra ID fails](ENTRA-ID.md#when-entra-id-fails-the-emergency-sign-in)) |
 | A script stops working | Its token expired, was revoked, or its person was deactivated: [Troubleshooting](TROUBLESHOOTING.md#api-tokens-and-scripts) |
-| A lab asks why a past month's charge changed | See [Charges and statements](#charges-and-statements) |
+| A lab asks why a past month's charge changed | The month was not closed: see [Charges and statements](#charges-and-statements) |
 | Someone cannot see their lab's data | Check *People and access* (membership) and *Folders and labs* (the folder is mapped to their lab) |
 | Someone gets *401* after signing in | Their username (the header named by `PINAX_AUTH_HEADER`) is not an active person in the catalog |
 | A folder shows "could not be read completely" | The scanner lacked permission somewhere below it; see *Storage health* |

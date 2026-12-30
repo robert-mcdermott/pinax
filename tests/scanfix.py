@@ -36,14 +36,17 @@ def _ext(name: str) -> str | None:
 def write_scan(out: Path, root: str, files: list[dict], *, started: datetime | None = None, status: str = "complete",
                errors: dict[str, str] | None = None, users: dict[int, str | None] | None = None,
                dirs_only: list[str] | None = None, mounts: set[str] | None = None,
-               revisits: set[str] | None = None, time_unit: str = "us", inodes: dict[str, int] | None = None) -> dict:
+               revisits: set[str] | None = None, time_unit: str = "us", inodes: dict[str, int] | None = None,
+               not_statted: list[str] | None = None) -> dict:
     """`files`: dicts with `path` (relative to root), `size`, `age_days` (since `started`), and optional
     `atime_days`, `uid`, `name_flags`, `kind`. Directories are inferred, plus any in `dirs_only` (which may be
     empty); `errors` maps relative directory paths to an error string (the directory is recorded as
     unreadable). `mounts` are mount points not entered and `revisits` directories reached twice under
     `--detect-cycles`; neither is listed. With `time_unit="ns"`, times are nanoseconds (`--time-unit ns`), and a
     file's `extra_ns` adds nanoseconds below the microsecond. `inodes` gives directories (by relative path) inode
-    numbers of their own, as a renamed or moved directory keeps its inode; the others' are their position."""
+    numbers of their own, as a renamed or moved directory keeps its inode; the others' are their position.
+    `not_statted` are entries listed but not looked at (on Linux, in a folder with read permission and not execute):
+    they are in the errors only, and the folder they are in has no error of its own."""
     started = started or datetime(2026, 10, 1, tzinfo=UTC)
     # Times are whole microseconds, as fs-inventory writes them, so ages can sit exactly on a bucket edge.
     ref = (started - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(microseconds=1)
@@ -120,11 +123,12 @@ def write_scan(out: Path, root: str, files: list[dict], *, started: datetime | N
         con.execute("CREATE TABLE u (uid BIGINT, name VARCHAR)")
         con.executemany("INSERT INTO u VALUES (?, ?)", list(users.items()))
         con.execute(f"COPY u TO '{out / 'users' / 'part-000000.parquet'}' (FORMAT parquet)")
-    if errors:
+    if errors or not_statted:
         (out / "errors").mkdir()
         con.execute("CREATE TABLE er (path VARCHAR, path_raw BLOB, op VARCHAR, errno INTEGER, errno_name VARCHAR, message VARCHAR, time TIMESTAMPTZ)")
-        con.executemany("INSERT INTO er VALUES (?, NULL, 'open', 13, 'EACCES', ?, ?)",
-                        [(full(rel), e, started) for rel, e in errors.items()])
+        con.executemany("INSERT INTO er VALUES (?, NULL, ?, 13, 'EACCES', ?, ?)",
+                        [(full(rel), "open", e, started) for rel, e in errors.items()]
+                        + [(full(rel), "stat", "stat: EACCES", started) for rel in not_statted or []])
         con.execute(f"COPY er TO '{out / 'errors' / 'part-000000.parquet'}' (FORMAT parquet)")
     con.close()
     manifest = {
@@ -133,7 +137,7 @@ def write_scan(out: Path, root: str, files: list[dict], *, started: datetime | N
         "columns": COLUMNS, "started_at": started.isoformat().replace("+00:00", "Z"),
         "finished_at": started.isoformat().replace("+00:00", "Z"), "duration_seconds": 1.0,
         "parts": {"entries": [{"file": f"entries/{part.name}", "rows": len(rows), "bytes": part.stat().st_size}]},
-        "totals": {"entries": len(rows), "bytes": sum(f["size"] for f in files), "errors": len(errors)},
+        "totals": {"entries": len(rows), "bytes": sum(f["size"] for f in files), "errors": len(errors) + len(not_statted or [])},
     }
     (out / "manifest.json").write_text(json.dumps(manifest))
     return manifest

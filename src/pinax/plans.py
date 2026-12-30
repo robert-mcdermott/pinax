@@ -10,7 +10,8 @@ already planned for the same lab is counted once, as part of the larger.
 
 Progress (C3) comes from later scans: a folder gone (and not moved) is done; one compressed is done once it has
 shrunk by most of its estimate; one smaller than when it was added is partly done; one that moved freed nothing.
-What is done frees space, and saves what that space would cost the lab a month now.
+What is done frees space, and saves what that space would cost the lab a month now. A folder a scan could not read
+has not gone (unread.py): what was last known of it counts until a scan reads it again.
 
 What a plan saves (C2) is the fall in the lab's monthly charge, at today's prices and free tiers, from the
 storage it frees: a folder deleted frees its size; one moved frees it here and is charged on the filesystem it
@@ -119,7 +120,7 @@ def add(session: Session, ident: Identity, fs: Filesystem, path: str, action: st
     item = CleanupItem(lab_id=lab.id, mark_id=mark.id, action=action, target_filesystem_id=target.id if target else None,
                        note=note.strip()[:2000], added_by=ident.user.id,
                        baseline_snapshot_id=latest.snapshot_id if latest else None,
-                       baseline_bytes=latest.bytes if latest else 0, baseline_files=latest.files if latest else 0)
+                       baseline_bytes=marks.size(latest) if latest else 0, baseline_files=latest.files if latest else 0)
     item.lab, item.mark = lab, mark
     if action == "compress":
         item.baseline_estimate = freed(session, item)[0]
@@ -166,6 +167,17 @@ def latest_stat(session: Session, mark: MarkedFolder) -> MarkedFolderStat | None
                           .order_by(MarkedFolderStat.taken_at.desc()).limit(1))
 
 
+def _latest_scan(session: Session, fs_id: int) -> int | None:
+    return session.scalar(select(Snapshot.id).where(Snapshot.filesystem_id == fs_id, Snapshot.status.in_(
+        (SnapshotStatus.READY, SnapshotStatus.PRUNED))).order_by(Snapshot.started_at.desc()).limit(1))
+
+
+def _unseen(session: Session, mark: MarkedFolder, stat: MarkedFolderStat | None) -> bool:
+    """Whether the latest scan could not read the folder a marked one is in, so that `stat`, its latest totals, are
+    an earlier scan's."""
+    return stat is not None and mark.status == marks.HERE and stat.snapshot_id != _latest_scan(session, mark.filesystem_id)
+
+
 def _inside(path: str, other: str) -> bool:
     return path.startswith(other.rstrip("/") + "/")
 
@@ -199,8 +211,8 @@ def progress(session: Session, item: CleanupItem) -> dict:
     if item.mark.status == marks.GONE:
         since = next((s.taken_at for s in stats if not s.present), None)
         return {"status": DONE, "freed": base, "since": _iso(since)}
-    now = stats[-1].bytes if stats and stats[-1].present else base
-    smaller = next((s.taken_at for s in stats if s.present and s.bytes < base), None)
+    now = marks.size(stats[-1]) if stats and stats[-1].present else base
+    smaller = next((s.taken_at for s in stats if s.present and marks.size(s) < base), None)
     gain = max(0, base - now)
     if item.action == "compress" and item.baseline_estimate and gain >= 0.9 * item.baseline_estimate:
         return {"status": DONE, "freed": gain, "since": _iso(smaller)}
@@ -230,7 +242,12 @@ def item_json(session: Session, item: CleanupItem, items: list[CleanupItem]) -> 
         "to": {"slug": target.slug, "name": target.name} if target else None, "note": item.note,
         "added_by": by.display_name if by else None, "added_at": item.added_at.isoformat() + "Z",
         "baseline": {"bytes": item.baseline_bytes, "files": item.baseline_files, "snapshot": item.baseline_snapshot_id},
-        "now": {"bytes": now.bytes, "files": now.files, "present": now.present} if now else None,
+        "now": {"bytes": marks.size(now), "files": now.files, "present": now.present, "taken_at": _iso(now.taken_at)}
+        if now else None,
+        # What the latest scan could not read: the folder ("all": `now` is an earlier scan's), or something in it
+        # ("part": `now` counts what was last known of that).
+        "unread": None if now is None or not now.present else "all" if _unseen(session, item.mark, now)
+        else "part" if now.unread_bytes else None,
         "mark": {"id": item.mark.id, "status": item.mark.status, "moved_to": item.mark.moved_to},
         "inside": outer.id if outer else None,
         "estimate": item.baseline_estimate, "progress": progress(session, item),
@@ -245,13 +262,12 @@ def lab_items(session: Session, lab: Lab) -> list[CleanupItem]:
 # ---------- What a plan saves ----------
 
 def lab_size(session: Session, lab: Lab, fs: Filesystem) -> int:
-    """The size of the folders `lab` owns on `fs`, in its latest scan."""
-    latest = session.scalar(select(Snapshot.id).where(Snapshot.filesystem_id == fs.id, Snapshot.status.in_(
-        (SnapshotStatus.READY, SnapshotStatus.PRUNED))).order_by(Snapshot.started_at.desc()).limit(1))
+    """The size of the folders `lab` owns on `fs`, in its latest scan, as it is charged."""
+    latest = _latest_scan(session, fs.id)
     if latest is None:
         return 0
     owned = select(LabFolder.path).where(LabFolder.lab_id == lab.id, LabFolder.filesystem_id == fs.id)
-    return int(session.scalar(select(func.sum(FolderStat.bytes)).where(
+    return int(session.scalar(select(func.sum(FolderStat.bytes + FolderStat.unread_bytes)).where(
         FolderStat.snapshot_id == latest, FolderStat.folder.in_(owned))) or 0)
 
 
@@ -283,7 +299,9 @@ def freed(session: Session, item: CleanupItem) -> tuple[int, bool]:
     if now is None or not now.present:
         return 0, False
     if item.action != "compress":
-        return now.bytes, False
+        return marks.size(now), False
+    if _unseen(session, item.mark, now):  # its types are not in the latest scan: as estimated when it was added
+        return item.baseline_estimate or 0, True
     fs = session.get(Filesystem, item.mark.filesystem_id)
     return compressible(indexes.get(latest_snapshot(session, fs)).types(item.mark.path)), True
 
