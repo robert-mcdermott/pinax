@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pinax: explore your data. File system reporting for research storage."""
 
-__version__ = "0.14.0"
+__version__ = "0.14.1"
 
 
 def main() -> None:

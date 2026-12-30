@@ -22,6 +22,9 @@ has what was merged since 0.5.0:
 - guidance for operating Pinax;
 - time limits for requests, and new and removed files recorded at ingest, for filesystems of two billion files.
 
+0.14.1 is a fix release between waves, for five faults found in a review before the pilot; with it, a month's charges
+are final once an administrator closes the month.
+
 Next is the production pilot (wave 15), when production storage is reachable. Ideas kept for later but not planned are
 in the [parking lot](#parking-lot).
 
